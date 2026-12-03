@@ -15,7 +15,8 @@ after(async () => { await browser?.close() })
 
 // Mirror useStatusDrawer: native storage holds only collapsed scoped keys,
 // two mounted drawer bodies share one grip, and React commits after persistence.
-function nativeFixture({ scope = ['local', 'default', 'default', 'chat-a'], collapsed = [], queued = 0, paused = false } = {}) {
+// `anchor` wraps the dock in a chat surface naming its session as Desktop does ('workspace' for the routed primary chat, 'session-tile:<id>' for a tile).
+function nativeFixture({ scope = ['local', 'default', 'default', 'chat-a'], collapsed = [], queued = 0, paused = false, anchor = null } = {}) {
 	const key = 'hermes.desktop.collapsedStatusDrawers.v1'
 	window.fixtureCollapsedDrawers = collapsed
 	let currentScope = scope
@@ -31,7 +32,13 @@ function nativeFixture({ scope = ['local', 'default', 'default', 'chat-a'], coll
 	const suffix = document.querySelectorAll('[data-slot="composer-dock"]').length
 	for (const drawer of root.querySelectorAll('.status-drawer')) drawer.id += `-${suffix}`
 	root.querySelector('button').setAttribute('aria-controls', `activity-${suffix} coding-${suffix}`)
-	document.body.append(root)
+	if (anchor) {
+		const surface = document.createElement('div')
+		surface.dataset.chatSurface = ''
+		surface.dataset.sessionAnchor = anchor
+		surface.append(root)
+		document.body.append(surface)
+	} else document.body.append(root)
 	const button = root.querySelector('button')
 	const scopedKey = () => currentScope ? JSON.stringify(currentScope) : null
 	const renderDrawer = () => {
@@ -65,34 +72,57 @@ function nativeFixture({ scope = ['local', 'default', 'default', 'chat-a'], coll
 		if (signal === 'focus') for (const listener of listeners) listener()
 		else location.hash = `/${scope?.join('/') || 'draft'}`
 	}
-	window.setFixtureQueue = (count, paused = false) => {
+	// A number is that many prompts; an array lists entries as { text, actions, server }. Like Desktop, the fixture stores the queue under the drawer's session key before rendering: prompts are local entries with edit/send actions (`server`: an admitted row offering steer/replace), automatic notices server rows without controls.
+	window.setFixtureQueue = (rows, paused = false) => {
+		if (typeof rows === 'number') rows = Array.from({ length: rows }, (_, i) => ({ text: i ? `Invented queued prompt ${i + 1}` : 'Invented queued prompt', actions: true }))
+		window.fixtureQueueRows = rows
+		try {
+			const queueKey = 'hermes.desktop.composerQueue.v1'
+			const store = JSON.parse(localStorage.getItem(queueKey) || '{}')
+			const id = currentScope?.[3] ?? 'draft'
+			if (rows.length) store[id] = rows.map(({ text, actions, server }, index) => ({ id: `${id}-${index}`, text, attachments: [], queuedAt: index, ...(actions && !server ? {} : { serverStatus: 'queued', serverControls: actions ? ['steer', 'replace'] : [] }) }))
+			else delete store[id]
+			localStorage.setItem(queueKey, JSON.stringify(store))
+		} catch {}
 		let section = root.querySelector('[data-slot="status-section"]')
-		if (!count) { section?.remove(); return }
+		if (!rows.length) { section?.remove(); return }
+		const renderBody = () => {
+			section.querySelector('.status-section-body')?.remove()
+			if (section.querySelector('button').getAttribute('aria-expanded') !== 'true') return
+			const body = document.createElement('div')
+			body.className = 'status-section-body'
+			for (const { text, actions } of window.fixtureQueueRows) {
+				const row = document.createElement('div')
+				row.dataset.slot = 'status-row'
+				row.className = 'status-row'
+				row.innerHTML = `<span class="status-row-dismiss"><button aria-label="Delete">×</button></span><div class="status-row-content"><div><p></p></div></div><div class="status-row-actions">${actions ? '<button aria-label="Edit">✎</button><button aria-label="Send">↵</button>' : ''}</div>`
+				row.querySelector('p').textContent = text
+				body.append(row)
+			}
+			section.append(body)
+		}
 		if (!section) {
 			section = document.createElement('div')
 			section.dataset.slot = 'status-section'
 			section.innerHTML = '<div class="status-section-header"><button class="status-section-trigger" aria-expanded="false"><span class="status-section-icon"><i class="codicon"></i></span><span></span></button></div>'
 			root.querySelector('[data-slot="composer-status-stack"]').append(section)
 			const trigger = section.querySelector('button')
+			window.queueClicks = 0
 			trigger.onclick = () => {
+				window.queueClicks++
 				const expanded = trigger.getAttribute('aria-expanded') === 'false'
 				queueMicrotask(() => {
 					trigger.setAttribute('aria-expanded', String(expanded))
-					section.querySelector('.status-section-body')?.remove()
-					if (expanded) {
-						const body = document.createElement('div')
-						body.className = 'status-section-body'
-						body.textContent = 'Invented queued prompt'
-						section.append(body)
-					}
+					renderBody()
 				})
 			}
 		}
 		section.querySelector('i').className = `codicon codicon-${paused ? 'debug-pause' : 'layers'}`
 		const label = section.querySelector('button > span:last-child')
-		const text = `${count} en attente${paused ? ' (pause)' : ''}`
+		const text = `${rows.length} en attente${paused ? ' (pause)' : ''}`
 		if (label.firstChild) label.firstChild.nodeValue = text
 		else label.textContent = text
+		renderBody()
 	}
 	window.setFixtureQueue(queued, paused)
 	window.renderDrawer = renderDrawer
@@ -276,7 +306,7 @@ test('queued prompts reveal the drawer and list, reopen on updates, and refold a
 		await page.evaluate(() => window.setFixtureQueue(1))
 		await expanded(page, true)
 		await page.waitForFunction(() => document.querySelector('.status-section-trigger')?.getAttribute('aria-expanded') === 'true')
-		assert.equal(await page.locator('.status-section-body').innerText(), 'Invented queued prompt')
+		assert.equal(await page.locator('.status-section-body p').innerText(), 'Invented queued prompt')
 		assert.equal(await page.evaluate(key => localStorage.getItem(key), opensKey), null, 'automatic queue reveal must not become a permanent manual-open preference')
 		await queueToggle.click()
 		await toggle(page).click()
@@ -289,6 +319,118 @@ test('queued prompts reveal the drawer and list, reopen on updates, and refold a
 		await page.waitForFunction(() => document.querySelector('.status-section-trigger')?.getAttribute('aria-expanded') === 'true')
 		await page.evaluate(() => window.setFixtureQueue(0))
 		await expanded(page, false)
+	} finally { await page.close() }
+})
+
+const backgroundNotice = { text: '[IMPORTANT: Background process proc_invented completed (exit code 0).]', actions: false }
+const subagentNotice = { text: '[ASYNC DELEGATION invented result]', actions: false }
+const queueOpen = page => page.locator('.status-section-trigger').getAttribute('aria-expanded')
+
+test('background and subagent notices alone neither reveal the drawer nor leave the list open, and status folding still applies', async () => {
+	const page = await fixture({ queued: [backgroundNotice] })
+	try {
+		await activatePlugin(page, source)
+		await settle(page)
+		await expanded(page, false)
+		assert.equal(await queueOpen(page), 'false')
+		assert.equal(await page.evaluate(() => window.queueClicks), 0, 'the list is never opened to read it')
+		await toggle(page).click()
+		await expanded(page, true)
+		await page.evaluate(notices => window.setFixtureQueue(notices), [backgroundNotice, subagentNotice])
+		await settle(page)
+		await expanded(page, true)
+		assert.equal(await queueOpen(page), 'false', 'a notice must not open the list of a drawer the user opened')
+		await toggle(page).click()
+		await expanded(page, false)
+		await page.evaluate(rows => window.setFixtureQueue(rows), [backgroundNotice, subagentNotice, { text: 'Invented queued prompt', actions: true }])
+		await expanded(page, true)
+		await queueExpanded(page, true)
+	} finally { await page.close() }
+})
+
+test('only a changed set of prompts reveals again, and the drawer refolds once only notices remain', async () => {
+	const prompt = { text: 'Invented queued prompt', actions: true }
+	const page = await fixture()
+	try {
+		await activatePlugin(page, source)
+		await expanded(page, false)
+		await page.evaluate(rows => window.setFixtureQueue(rows), [prompt])
+		await expanded(page, true)
+		await queueExpanded(page, true)
+		await toggle(page).click()
+		await expanded(page, false)
+		await page.evaluate(rows => window.setFixtureQueue(rows), [prompt, backgroundNotice])
+		await settle(page)
+		await expanded(page, false)
+		await toggle(page).click()
+		await expanded(page, true)
+		await page.evaluate(rows => window.setFixtureQueue(rows), [prompt, backgroundNotice, subagentNotice])
+		await settle(page)
+		await expanded(page, true)
+		await page.evaluate(rows => window.setFixtureQueue(rows), [backgroundNotice, subagentNotice, { text: 'Second invented prompt', actions: true }])
+		await settle(page)
+		await expanded(page, true)
+		await page.evaluate(rows => window.setFixtureQueue(rows), [backgroundNotice])
+		await settle(page)
+		// The user opened this drawer: only an automatic reveal refolds.
+		await expanded(page, true)
+		await toggle(page).click()
+		await expanded(page, false)
+		await page.evaluate(rows => window.setFixtureQueue(rows), [backgroundNotice, prompt])
+		await expanded(page, true)
+		await page.evaluate(rows => window.setFixtureQueue(rows), [backgroundNotice])
+		await expanded(page, false)
+		await page.evaluate(rows => window.setFixtureQueue(rows), [backgroundNotice, subagentNotice])
+		await settle(page)
+		await expanded(page, false)
+	} finally { await page.close() }
+})
+
+test('a prompt without actions or starting with a bracket still counts as a prompt', async () => {
+	for (const prompt of [{ text: 'Attachment only', actions: false }, { text: '[draft] Invented queued prompt', actions: true }, { text: '[draft] Invented admitted prompt', actions: true, server: true }]) {
+		const page = await fixture({ queued: [backgroundNotice] })
+		try {
+			await activatePlugin(page, source)
+			await settle(page)
+			await expanded(page, false)
+			await page.evaluate(rows => window.setFixtureQueue(rows), [backgroundNotice, prompt])
+			await expanded(page, true)
+			await queueExpanded(page, true)
+		} finally { await page.close() }
+	}
+})
+
+test('a notice in one composer stays folded while another composer holds a prompt queue of the same length', async () => {
+	const page = await fixture()
+	try {
+		await page.evaluate(() => { window.setFirstQueue = window.setFixtureQueue })
+		await page.evaluate(nativeFixture, { scope: ['local', 'default', 'default', 'chat-b'] })
+		await activatePlugin(page, source)
+		await settle(page)
+		const grips = page.locator('[data-slot="status-drawer-toggle"]')
+		await page.evaluate(() => window.setFixtureQueue(1))
+		await page.waitForFunction(() => [...document.querySelectorAll('[data-slot="status-drawer-toggle"]')].map(el => el.getAttribute('aria-expanded')).join(',') === 'false,true')
+		await grips.nth(1).click()
+		await page.waitForFunction(() => [...document.querySelectorAll('[data-slot="status-drawer-toggle"]')].map(el => el.getAttribute('aria-expanded')).join(',') === 'false,false')
+		await page.evaluate(notice => window.setFirstQueue([notice]), backgroundNotice)
+		await settle(page)
+		assert.deepEqual(await grips.evaluateAll(els => els.map(el => el.getAttribute('aria-expanded'))), ['false', 'false'])
+		// After a reload nothing has changed yet and both drawers are folded: each composer's own session key tells the queues apart.
+		await page.reload()
+		const both = [JSON.stringify(['local', 'default', 'default', 'chat-a']), JSON.stringify(['local', 'default', 'default', 'chat-b'])]
+		await page.evaluate(() => { location.hash = '/chat-a' })
+		await page.evaluate(nativeFixture, { queued: [backgroundNotice], collapsed: both, anchor: 'workspace' })
+		await page.evaluate(nativeFixture, { scope: ['local', 'default', 'default', 'chat-b'], queued: 1, collapsed: both, anchor: 'session-tile:chat-b' })
+		await activatePlugin(page, source)
+		await settle(page)
+		assert.deepEqual(await grips.evaluateAll(els => els.map(el => el.getAttribute('aria-expanded'))), ['false', 'true'])
+		// Without session anchors or a change, Hermes's folded-drawer keys still tell a folded composer's queue from an open one's.
+		await page.reload()
+		await page.evaluate(nativeFixture, { queued: [backgroundNotice], collapsed: [both[0]] })
+		await page.evaluate(nativeFixture, { scope: ['local', 'default', 'default', 'chat-b'], queued: 1, collapsed: [both[0]] })
+		await activatePlugin(page, source)
+		await settle(page)
+		assert.deepEqual(await grips.evaluateAll(els => els.map(el => el.getAttribute('aria-expanded'))), ['false', 'true'])
 	} finally { await page.close() }
 })
 

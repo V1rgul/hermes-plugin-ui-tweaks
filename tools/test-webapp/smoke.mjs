@@ -54,20 +54,23 @@ async function smoke(page, context, shot) {
 		await page.keyboard.press('Escape')
 		await page.locator('[data-slot="aui_edit-composer-root"]').waitFor({ state: 'detached' })
 	}
-	const setQueue = async count => {
+	// `notices` invented background-process results come first, as the gateway lists automatic turns: no edit/send controls, bracketed text.
+	const setQueue = async (count, notices = 0) => {
 		// Invented input through the real cross-window queue store, not replacement DOM/SDK or a model turn.
 		// Server-owned rows are excluded from both native auto-drainers; never submit these test prompts.
-		await page.evaluate(({ key, count }) => {
+		await page.evaluate(({ key, count, notices }) => {
 			const oldValue = localStorage.getItem(key)
 			const state = JSON.parse(oldValue || '{}')
-			if (count) state['ui-tweaks-example-preview'] = Array.from({ length: count }, (_, index) => ({
+			if (count || notices) state['ui-tweaks-example-preview'] = [...Array.from({ length: notices }, (_, index) => ({
+				id: `ui-tweaks-notice-${index}`, text: `[IMPORTANT: Background process proc_invented${index} completed (exit code 0). Invented notice ${index + 1} — renderer test only]`, attachments: [], queuedAt: Date.now(), serverStatus: 'queued', serverControls: []
+			})), ...Array.from({ length: count }, (_, index) => ({
 				id: `ui-tweaks-queue-${index}`, text: `Invented queued prompt ${index + 1} — renderer test only\n` + Array.from({ length: 8 }, (_, line) => `Long queued text line ${line + 1}`).join('\n'), attachments: [], queuedAt: Date.now(), serverStatus: 'queued'
-			}))
+			}))]
 			else delete state['ui-tweaks-example-preview']
 			const newValue = JSON.stringify(state)
 			localStorage.setItem(key, newValue)
 			window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage, url: location.href }))
-		}, { key: queueKey, count })
+		}, { key: queueKey, count, notices })
 	}
 	const editToggle = () => page.locator('[data-tool-row]').filter({ hasText: 'example.txt' }).filter({ has: page.locator('button[aria-expanded]') }).last().locator('button[aria-expanded]').first()
 	const expanded = async (locator, expected) => {
@@ -296,6 +299,25 @@ async function smoke(page, context, shot) {
 		await setQueue(0)
 		await expanded(statusToggle(), false)
 		report.checks.push('adding seeded queue entries reveals the native drawer/list, another addition reopens them, and emptying refolds without creating manual-open preferences')
+
+		await setQueue(0, 1)
+		await queueToggle().waitFor({ state: 'attached' })
+		// Give the plugin a few frames to decide; it reads the stored queue and never opens the list to look.
+		await page.waitForTimeout(500)
+		await expanded(statusToggle(), false)
+		check(await queueToggle().getAttribute('aria-expanded') === 'false', 'A background-process notice alone must leave the queue list closed')
+		await setQueue(0, 2)
+		await page.waitForTimeout(500)
+		await expanded(statusToggle(), false)
+		check(await queueToggle().getAttribute('aria-expanded') === 'false', 'Another notice must leave the queue list closed')
+		await setQueue(1, 2)
+		await expanded(statusToggle(), true)
+		await expanded(queueToggle(), true)
+		await page.getByText('Invented notice 2 — renderer test only', { exact: false }).waitFor()
+		await setQueue(0, 2)
+		await expanded(statusToggle(), false)
+		await setQueue(0)
+		report.checks.push('seeded background-process notices alone keep the drawer and list folded; a prompt joining them reveals both, and its removal refolds')
 
 		await route('/settings?tab=plugins&plugin=hermes-wide-previews%3Asettings')
 		const expandSwitch = page.getByRole('switch', { name: 'Lists: expand by default', exact: true })

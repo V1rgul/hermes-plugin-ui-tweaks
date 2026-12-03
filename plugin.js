@@ -68,13 +68,13 @@ function SettingsPage({ getPreferences, updatePreference }) {
 				children: [
 					jsx(ToggleRow, {
 						label: 'Status stack: fold by default',
-						description: 'Start the branch and activity drawer folded when the queue is empty. Queue expansion is controlled separately below.',
+						description: 'Start the branch and activity drawer folded when no prompt is queued. Queue expansion is controlled separately below.',
 						checked: preferences.foldStatusStack,
 						onChange: change('foldStatusStack')
 					}),
 					jsx(ToggleRow, {
 						label: 'Queued prompts: expand list by default',
-						description: 'Open the queue list when prompts are added or updated, revealing its drawer if necessary. Works independently of status-stack folding.',
+						description: 'Open the queue list when prompts are added or updated, revealing its drawer if necessary. Background-task and subagent results waiting in the queue do not open it. Works independently of status-stack folding.',
 						checked: preferences.expandQueuedPrompts,
 						onChange: change('expandQueuedPrompts')
 					}),
@@ -988,6 +988,7 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 	const selector = 'button[data-slot="status-drawer-toggle"][aria-expanded]'
 	const dockSelector = '[data-slot="composer-dock"]'
 	const nativeKey = 'hermes.desktop.collapsedStatusDrawers.v1'
+	const queueStoreKey = 'hermes.desktop.composerQueue.v1'
 	const queueSelector = `[data-slot="composer-status-stack"] ${queueHeaderSelector}`
 	const saved = storage?.get('openStatusDrawers', [])
 	const openDrawers = new Set(Array.isArray(saved) ? saved.filter(key => typeof key === 'string').slice(-512) : [])
@@ -1070,6 +1071,43 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 		return null
 	}
 
+	// Background-process and subagent results wait in the queue as automatic turns while a turn runs. Desktop stores them as server rows offering no edit or steer (`serverControls` empty) and carrying the gateway's bracketed notice ("[IMPORTANT: Background process …", "[ASYNC DELEGATION …"). Every other entry is a prompt; one with attachments offers no controls either, so the text decides.
+	const isPrompt = entry => !entry?.serverStatus || entry.serverControls?.length > 0 || !String(entry.text ?? '').trimStart().startsWith('[')
+	const queueStore = storageReader(win, queueStoreKey, '{}', store => store && typeof store === 'object' && !Array.isArray(store) ? store : {})
+	// Per session key, the stored text of its queue when last examined: tells which queue a header change came from.
+	let examinedQueues = {}
+	let examining = null
+
+	// The session key Desktop gives this composer's queue, when the DOM names it: a split tile's anchor, else the primary chat's route. After a compression Desktop keys the queue by the lineage root instead, which the DOM does not name.
+	function ownQueueKey(button) {
+		const anchor = button.closest('[data-chat-surface]')?.dataset.sessionAnchor
+		if (anchor?.startsWith('session-tile:')) return anchor.slice('session-tile:'.length) || null
+		if (anchor !== 'workspace') return null
+		const path = win.location.hash.replace(/^#/, '').split(/[?#]/)[0]
+		try { return path.length > 1 ? decodeURIComponent(path.slice(1)) : null } catch { return null }
+	}
+
+	// The rows render only in an open list, but Desktop stores every composer's queue under the session key that also scopes its drawer. Without the composer's own key, the header's count keeps queues of that length, a folded drawer's key is among Hermes's folded ones, and a queue whose stored text just changed is the one the header reports. Returns the prompts' text, null without prompts, or undefined when no stored queue matches (storage denied or out of step).
+	function queuedPrompts(button, header) {
+		const store = queueStore()
+		examining ??= {}
+		const own = ownQueueKey(button)
+		const count = Number(header.match(/\d+/)?.[0])
+		let keys = Object.keys(store).filter(key => Array.isArray(store[key]) && store[key].length > 0 && (!Number.isInteger(count) || store[key].length === count))
+		const narrow = subset => { if (subset.length) keys = subset }
+		narrow(keys.filter(key => key === own))
+		if (button.getAttribute('aria-expanded') === 'false') {
+			const folded = new Set(nativeDrawers().map(drawer => { try { return JSON.parse(drawer)[3] } catch { return null } }))
+			narrow(keys.filter(key => folded.has(key)))
+		}
+		const texts = Object.fromEntries(keys.map(key => [key, JSON.stringify(store[key])]))
+		narrow(keys.filter(key => texts[key] !== examinedQueues[key]))
+		Object.assign(examining, texts)
+		if (!keys.length) return undefined
+		const prompts = keys.flatMap(key => store[key].filter(isPrompt).map(entry => String(entry.displayText ?? entry.text ?? '')))
+		return prompts.length ? JSON.stringify(prompts) : null
+	}
+
 	function flush() {
 		if (disposed) return
 		restoreChoices()
@@ -1080,15 +1118,24 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 			const previous = queues.get(button)
 			if (queue) {
 				const text = queue.textContent
-				queues.set(button, { queue, text, expand: preferences.expandQueuedPrompts })
+				if (!preferences.expandQueuedPrompts) { queues.set(button, { queue, text, expand: false }); continue }
 				// Header text changes with the queue count/status, without parsing a translated label.
-				if (preferences.expandQueuedPrompts && (previous?.queue !== queue || previous.text !== text || !previous.expand)) {
-					if (button.getAttribute('aria-expanded') === 'false') { queueOpened.add(button); click(button) }
-					if (queue.getAttribute('aria-expanded') === 'false') click(queue)
+				const fresh = previous?.queue !== queue || !previous.expand
+				let prompts = fresh ? null : previous.prompts
+				if (fresh || previous.text !== text) {
+					const before = prompts
+					// An unmatched queue keeps the plain behavior: every change reveals it.
+					const found = queuedPrompts(button, text)
+					prompts = found === undefined ? `unmatched:${text}` : found
+					if (prompts && prompts !== before) {
+						if (button.getAttribute('aria-expanded') === 'false') { queueOpened.add(button); click(button) }
+						if (queue.getAttribute('aria-expanded') === 'false') click(queue)
+					}
 				}
-				continue
-			}
-			queues.delete(button)
+				queues.set(button, { queue, text, expand: true, prompts })
+				if (prompts) continue
+				// Only automatic notices wait: status folding applies as to an empty queue.
+			} else queues.delete(button)
 			if (queueOpened.has(button)) { queueOpened.delete(button); initialized.delete(button) }
 			if (!preferences.foldStatusStack || initialized.has(button)) continue
 			initialized.add(button)
@@ -1099,6 +1146,8 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 			if (key && openDrawers.has(key)) { restores.add(button); scheduleRestore() }
 		}
 		candidates.clear()
+		// Every grip in one delivery compares against the same earlier reading.
+		if (examining) { examinedQueues = { ...examinedQueues, ...examining }; examining = null }
 	}
 
 	function onClick(event) {

@@ -16,8 +16,8 @@ Open **Settings → Plugins → Hermes UI Tweaks**. All switches are enabled by 
 
 ### Composer
 
-- **Status stack: fold by default** — Start the branch and activity drawer folded when the queue is empty. Queue expansion is controlled separately below.
-- **Queued prompts: expand list by default** — Open the queue list when prompts are added or updated, revealing its drawer if necessary. Works independently of status-stack folding.
+- **Status stack: fold by default** — Start the branch and activity drawer folded when no prompt is queued. Queue expansion is controlled separately below.
+- **Queued prompts: expand list by default** — Open the queue list when prompts are added or updated, revealing its drawer if necessary. Background-task and subagent results waiting in the queue do not open it. Works independently of status-stack folding.
 - **Queued prompts: expand long text by default** — Use each queued prompt’s native expanded text view, without opening a closed queue list.
 
 ### Conversation
