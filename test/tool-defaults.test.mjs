@@ -304,6 +304,9 @@ test('settings group controls and show always-on features without a switch', asy
 		const settings = page.locator('#plugin-settings')
 		// Top-down, like the chat: conversation, the calls a turn holds, then the composer.
 		assert.deepEqual(await settings.getByRole('heading', { level: 3 }).allTextContents(), ['Conversation', 'Tool calls', 'Composer'])
+		// Each heading leads with its own shell icon, hidden from assistive tech so the heading keeps its plain name.
+		assert.deepEqual(await settings.locator('section > h3').evaluateAll(headings => headings.map(h => [h.firstElementChild?.dataset.icon, h.firstElementChild?.getAttribute('aria-hidden')])), [['MessageSquareText', 'true'], ['Wrench', 'true'], ['PanelBottom', 'true']])
+		assert.equal(await settings.getByRole('heading', { name: 'Tool calls', exact: true }).count(), 1)
 		assert.equal(await settings.getByRole('region', { name: 'Tool calls', exact: true }).getByRole('switch', { name: expandLabel, exact: true }).count(), 1)
 		assert.equal(await settings.getByRole('region', { name: 'Composer', exact: true }).getByRole('switch', { name: 'Status stack: fold by default', exact: true }).count(), 1)
 		const conversation = settings.getByRole('region', { name: 'Conversation', exact: true })

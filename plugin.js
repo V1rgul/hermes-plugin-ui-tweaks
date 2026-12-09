@@ -13,12 +13,22 @@ function readPreferences(storage) {
 	return Object.fromEntries(Object.entries(defaultPreferences).map(([key, fallback]) => [key, typeof saved?.[key] === 'boolean' ? saved[key] : fallback]))
 }
 
-function SettingsGroup({ title, children }) {
+// Desktop's shell icons: Tabler in classic, pixel icons in the redesign. The codicon font is only a fallback for hosts without `icons`; its `clippy` is a clipboard with paste arrows, and classic draws it as such.
+function shellIcon(name, codicon, props = {}) {
+	if (sdk.icons?.[name]) return jsx(sdk.icons[name], { 'aria-hidden': true, ...props })
+	return sdk.Codicon ? jsx(sdk.Codicon, { name: codicon, 'aria-hidden': true, ...props }) : null
+}
+
+// Desktop's own section heading (`SectionHeading` in its settings primitives): a muted 16px icon before the title.
+function SettingsGroup({ title, icon, children }) {
 	return jsxs('section', {
 		'aria-label': title,
 		className: 'mb-6',
 		children: [
-			jsx('h3', { className: 'mb-2.5 pt-2 text-[length:var(--conversation-text-font-size)] font-medium', children: title }),
+			jsxs('h3', { className: 'mb-2.5 flex items-center gap-2 pt-2 text-[length:var(--conversation-text-font-size)] font-medium', children: [
+				shellIcon(...icon, { className: 'size-4 shrink-0 text-muted-foreground' }),
+				jsx('span', { children: title })
+			] }),
 			children
 		]
 	})
@@ -122,8 +132,6 @@ function TimestampsStatus() {
 	}[state]
 	const Button = sdk.Button || 'button'
 	const look = sdk.Button ? { size: 'sm', variant: 'outline' } : {}
-	// Desktop's shell icons: Tabler in classic, pixel icons in the redesign. The codicon font is only a fallback: its `clippy` is a clipboard with paste arrows, and classic draws it as such.
-	const icon = (name, codicon) => sdk.icons?.[name] ? jsx(sdk.icons[name], { 'aria-hidden': true }) : sdk.Codicon ? jsx(sdk.Codicon, { name: codicon, 'aria-hidden': true }) : null
 	const prompt = async () => {
 		setFailure('')
 		try { await preparePrompt(agentPrompt(command)) } catch (error) { if (mounted.current) setFailure(String(error?.message || error)) }
@@ -140,7 +148,7 @@ function TimestampsStatus() {
 	const persistent = state !== 'on' && state !== 'checking'
 	// The command is a read-only field the user can select from; only the clipboard button inside it copies. The Desktop field and button when the SDK has them, plain ones otherwise.
 	// Desktop's field draws its suffix as a passive unit label (no pointer events); the button opts back in, and its negative margins keep the field at its own height. The `xs` field is as tall as the `sm` buttons beside it.
-	const copyButton = jsx(Button, { ...(sdk.Button ? { size: 'icon-xs', variant: 'ghost' } : {}), type: 'button', onClick: copy, style: { display: 'flex', pointerEvents: 'auto', marginBlock: '-0.25rem', marginInlineEnd: '-0.375rem' }, 'aria-label': copied ? 'Copied' : 'Copy command', title: copied ? 'Copied' : 'Copy command', children: icon(copied ? 'Check' : 'Clipboard', copied ? 'check' : 'clippy') ?? (copied ? 'Copied' : 'Copy') })
+	const copyButton = jsx(Button, { ...(sdk.Button ? { size: 'icon-xs', variant: 'ghost' } : {}), type: 'button', onClick: copy, style: { display: 'flex', pointerEvents: 'auto', marginBlock: '-0.25rem', marginInlineEnd: '-0.375rem' }, 'aria-label': copied ? 'Copied' : 'Copy command', title: copied ? 'Copied' : 'Copy command', children: shellIcon(copied ? 'Check' : 'Clipboard', copied ? 'check' : 'clippy') ?? (copied ? 'Copied' : 'Copy') })
 	const fieldProps = { readOnly: true, value: command, 'aria-label': 'Command to run on the Hermes host', 'data-hermes-timestamps-command': '', style: { fontFamily: 'var(--font-mono, ui-monospace, monospace)', userSelect: 'text', cursor: 'text' } }
 	const field = sdk.Input
 		? jsx(sdk.Input, { ...fieldProps, size: 'xs', suffix: copyButton })
@@ -158,7 +166,7 @@ function TimestampsStatus() {
 					jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem' }, children: [
 						jsx('span', { style: { fontSize: 'var(--conversation-caption-font-size)', color: 'var(--ui-text-tertiary)' }, children: state === 'window' ? 'Keep them on' : 'Turn them on' }),
 						jsx('span', { style: { display: 'inline-flex', width: `min(100%, calc(${command.length}ch + 3rem))`, fontFamily: 'var(--font-mono, ui-monospace, monospace)', fontSize: '0.75rem' }, children: field }),
-						jsxs(Button, { ...look, type: 'button', onClick: prompt, children: [icon('Play', 'play'), 'Prompt the agent to run it'] })
+						jsxs(Button, { ...look, type: 'button', onClick: prompt, children: [shellIcon('Play', 'play'), 'Prompt the agent to run it'] })
 					] }),
 					failure ? jsx('span', { role: 'alert', style: { display: 'block', marginTop: '0.25rem', color: warning }, children: `Could not do it: ${failure}` }) : null
 				] })
@@ -175,6 +183,7 @@ function SettingsPage({ getPreferences, updatePreference }) {
 			// Groups run top-down like the chat: the conversation, then the calls a turn's work holds, then the composer below it. The “Worked for” line closes the conversation group, just above the calls it opens onto.
 			jsxs(SettingsGroup, {
 				title: 'Conversation',
+				icon: ['MessageSquareText', 'comment'],
 				children: [
 					jsx(ToggleRow, {
 						label: 'Long messages: taller edit box',
@@ -209,6 +218,7 @@ function SettingsPage({ getPreferences, updatePreference }) {
 			}),
 			jsxs(SettingsGroup, {
 				title: 'Tool calls',
+				icon: ['Wrench', 'tools'],
 				children: [
 					jsx(ToggleRow, {
 						label: 'Lists: foldable trees',
@@ -244,6 +254,7 @@ function SettingsPage({ getPreferences, updatePreference }) {
 			}),
 			jsxs(SettingsGroup, {
 				title: 'Composer',
+				icon: ['PanelBottom', 'layout-panel'],
 				children: [
 					jsx(ToggleRow, {
 						label: 'Status stack: fold by default',

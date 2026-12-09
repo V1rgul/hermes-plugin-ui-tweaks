@@ -349,6 +349,10 @@ async function smoke(page, context, shot) {
 		await expandSwitch.waitFor()
 		for (const title of ['Conversation', 'Tool calls', 'Composer']) await page.getByRole('heading', { name: title, exact: true }).waitFor()
 		check(JSON.stringify(await page.locator('section[aria-label] > h3').allTextContents()) === JSON.stringify(['Conversation', 'Tool calls', 'Composer']), 'Settings groups must run top-down: Conversation, Tool calls, Composer')
+		// Desktop's SectionHeading look: its shell icon (Tabler in classic, a pixel icon in the redesign), muted, 16px, before the title.
+		const headingIcons = await page.locator('section[aria-label] > h3').evaluateAll(headings => headings.map(h => { const svg = h.querySelector(':scope > svg'); return svg && { cls: svg.getAttribute('class'), w: svg.getBoundingClientRect().width } }))
+		check(headingIcons.every(icon => icon && icon.w === 16 && icon.cls.includes('text-muted-foreground')), `Settings headings must lead with a 16px muted icon: ${JSON.stringify(headingIcons)}`)
+		report.headingIcons = headingIcons.map(icon => icon.cls.split(' ').find(c => /^(tabler-icon-|pixel-icon)/.test(c)) || icon.cls)
 		const timestampRow = page.getByText('Timestamps: share existing lines', { exact: true }).locator('xpath=ancestor::div[contains(@class, "@container")][1]')
 		check(await timestampRow.getByText('Always on', { exact: true }).count() === 1, 'Timestamp placement must be visible as an always-on feature')
 		check(await timestampRow.locator('button, input, [role="switch"]').count() === 0, 'The always-on feature must not have a toggle, including a disabled one')
