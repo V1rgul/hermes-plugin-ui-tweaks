@@ -8,8 +8,9 @@ Open **Settings → Plugins → Hermes UI Tweaks**. All switches are enabled by 
 
 ### Tool calls
 
-- **Lists: expand by default** — Show the list of calls without opening every call’s input/output details.
-- **Lists: tree toggle instead of summary line** — Open lists drop their summary line; a minus box at the top of the tree folds them. Folded lists keep their summary, with a plus box.
+- **Lists: foldable trees** — Calls in a row hang from a tree with a minus box that folds them into one “N tool calls” line, behind a plus box. With Hermes timestamps on, a finished turn gets one tree per batch of calls the model sent together, and a call sent alone stays a plain row; while a turn runs, all adjacent calls share one tree. Fold choices are kept across reloads.
+- **Hermes timestamps** (status) — Trees need Hermes timestamps to split batches, and Desktop has no settings row for them. Green when they are on, orange when they are off, in which case trees only group adjacent calls. Next to **Turn them on**, the command to run on the Hermes host, `hermes config set display.timestamps true` (it sets `display.timestamps` in that profile’s `config.yaml`), sits in a read-only field you can select from, with a clipboard button inside it that copies it. **Prompt the agent to run it** takes you back to your chat with a one-line prompt asking the agent to run it, for you to read and send. Desktop applies the change when you open a new chat.
+- **Lists: expand by default** — Trees start unfolded, without opening every call’s input/output details.
 - **File edits: fold diffs by default** — Keep patches and file-edit diffs closed until you open them. Leave Hermes “Hide code diffs” off to keep them reopenable.
 - **Output and diffs: taller boxes** — Opened calls and file-edit diffs show up to three times more lines before scrolling, within the window height. Short results keep their size.
 - **Rows: compact** — Tool calls run one text size smaller, without gaps between them. Opened results keep their size. **Always on.**

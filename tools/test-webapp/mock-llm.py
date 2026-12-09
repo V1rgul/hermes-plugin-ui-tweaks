@@ -92,6 +92,14 @@ def plan(messages, tools):
 			(f'Starting a background job that will finish later {tag}.', [call('terminal', {'command': 'sleep 12; echo away-done', 'background': True, 'notify_on_complete': True})]),
 			(f'The job runs in the background {tag}; I will report when it notifies me.', []),
 		]
+	elif 'batches' in prompt:
+		# Text-less batches of 2, 2 and 1 calls: Desktop draws them as one run of rows, which only their start times split back into batches.
+		script = [
+			('', [call('read_file', {'path': '/opt/data/workspace/ui-tweaks-demo/example.txt'}), call('search_files', {'path': '/opt/data/workspace/ui-tweaks-demo', 'pattern': 'example'})]),
+			('', [call('terminal', {'command': 'echo batch-two-a; sleep 1'}), call('terminal', {'command': 'echo batch-two-b'})]),
+			('', [call('read_file', {'path': '/opt/data/workspace/ui-tweaks-demo/preview.html'})]),
+			(f'Three batches done {tag}.', []),
+		]
 	elif 'silent' in prompt:
 		# Anthropic-style: tool calls with no interim prose, then one answer.
 		script = [('', [call('terminal', {'command': f'echo silent-{i}; sleep 1'})]) for i in range(4)] + [(f'Silent run done {tag}. Four checks passed.', [])]

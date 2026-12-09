@@ -1,0 +1,388 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { before, after, test } from 'node:test'
+import { activatePlugin, countSearches } from './plugin-host.mjs'
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const source = await readFile(process.env.PLUGIN_SOURCE || new URL('../plugin.js', import.meta.url), 'utf8')
+let browser
+before(async () => { browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) }) })
+after(async () => { await browser?.close() })
+
+// Start times as Desktop renders them: every call of one stored model reply carries that reply's time.
+const T1 = '2026-12-09T10:00:01.000Z'
+const T2 = '2026-12-09T10:00:02.000Z'
+const T3 = '2026-12-09T10:00:03.000Z'
+const T4 = '2026-12-09T10:00:04.000Z'
+
+// A call row as the inspected Hermes 1.0 `ToolEntry` draws it: a header line whose trailing time holds start and end, then the result while open.
+function row(id, start, open = false) {
+	const time = start ? `<span class="trailing"><span data-slot="timeline-timestamp"><time datetime="${start}">start</time> → <time datetime="${start.replace('.000Z', '.500Z')}">end</time></span></span>` : ''
+	return `<div id="${id}" class="row${open ? ' open' : ''}" data-slot="tool-block" data-conversation-scaffold data-tool-row ${open ? 'data-tool-open' : ''}><div class="${open ? 'open-head' : ''}"><div class="disclosure" data-slot="disclosure-row"><button type="button" aria-expanded="${open}" data-slot="disclosure-row-toggle"><span data-slot="tool-glyph"></span><span data-slot="tool-title">Call ${id}</span></button>${time}</div></div>${open ? '<div class="result"><pre>Invented output</pre></div>' : ''}</div>`
+}
+// A chat list has no summary line in Hermes 1.0: its rows sit in the drawer body, always open.
+function list(id, rows) {
+	return `<div id="${id}" class="group" data-slot="tool-block" data-tool-group data-tool-group-open data-tool-count="${rows.length}"><div data-slot="tool-drawer-body"><div data-slot="tool-drawer-inner"><div class="steps" data-tool-steps>${rows.join('')}</div></div></div></div>`
+}
+function turn({ times = true, streaming = false } = {}) {
+	const at = value => times ? value : null
+	return `<div data-slot="aui_response-group"><div data-slot="aui_turn-work-summary">Worked for 5s</div><div data-slot="aui_assistant-message-root">
+		<div id="content" data-slot="aui_assistant-message-content">
+			${list('list', [row('a1', at(T1)), row('a2', at(T1)), row('s1', at(T2)), row('c1', at(T3))])}
+			<span class="hidden" data-slot="aui_work-folded-message"></span>
+			${row('card', at(T3), true)}
+			<div class="thinking" data-slot="aui_thinking-disclosure">Thought</div>
+			${list('after', [row('d1', at(T4)), row('d2', at(T4))])}
+			<div class="aui-md"><p>Invented answer.</p></div>
+		</div>
+		<span id="marker" class="hidden" data-slot="aui_message-streaming-marker" ${streaming ? 'data-message-streaming="true"' : ''}></span>
+	</div></div>`
+}
+// Geometry fixture of the inspected Hermes 1.0 markup with the redesigned shell's measured sizes (a 1.05rem conversation line, its own size for closed list rows, 1rem glyphs in a flex header), not a native Desktop build.
+const fixtureHtml = options => `<!doctype html><html data-shell="portal"><head><style>
+	:root { --tool-row-gap: 2px; --scaffold-block-gap: 8px; --conversation-tool-font-size: 11px; --conversation-line-height: 16.8px; }
+	body { margin: 0; padding: 16px; font: 14px system-ui; }
+	.hidden { display: none; }
+	#content > * + * { margin-top: var(--scaffold-block-gap); }
+	.group, .steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--tool-row-gap); min-width: 0; }
+	[data-tool-row] { min-width: 0; max-width: 100%; overflow: hidden; font-size: var(--conversation-tool-font-size); }
+	:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-group]:not([data-tool-summarized]) [data-tool-row]:not([data-tool-open]) { --conversation-tool-font-size: 12px; --conversation-line-height: 16px; }
+	.open { border: 1px solid #999; border-radius: 5px; }
+	.open-head { padding: 6px 8px; border-bottom: 1px solid #999; }
+	.disclosure { position: relative; display: flex; }
+	button { display: block; border: 0; padding: 0; font: inherit; line-height: var(--conversation-line-height); background: transparent; color: inherit; text-align: start; }
+	[data-slot='disclosure-row-toggle'] { display: flex; align-items: center; gap: 4px; }
+	[data-slot='tool-glyph'] { flex: none; width: 14px; height: 14px; }
+	:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-row] [data-slot='tool-glyph'] { width: 1rem; height: 1rem; }
+	.trailing { margin-inline-start: auto; line-height: var(--conversation-line-height); }
+	.aui-md { margin: 0; }
+</style></head><body><div data-slot="aui_thread-content">${turn(options)}</div></body></html>`
+
+async function fixture({ expandToolCalls = true, treeToggle = true, choices, ...options } = {}) {
+	const page = await browser.newPage({ viewport: { width: 900, height: 900 } })
+	await page.route('https://fixture.invalid/**', route => route.fulfill({ contentType: 'text/html', body: fixtureHtml(options) }))
+	await page.goto('https://fixture.invalid/')
+	await page.evaluate(({ expandToolCalls, treeToggle, choices }) => {
+		localStorage.setItem('hermes.plugin.hermes-wide-previews.preferences', JSON.stringify({ expandToolCalls, treeToggle, foldFileEdits: false }))
+		if (choices) localStorage.setItem('hermes.plugin.hermes-wide-previews.treeChoices', JSON.stringify(choices))
+	}, { expandToolCalls, treeToggle, choices })
+	return page
+}
+
+const ids = ['a1', 'a2', 's1', 'c1', 'card', 'd1', 'd2']
+async function marks(page) {
+	await page.evaluate(() => new Promise(requestAnimationFrame))
+	return page.evaluate(ids => Object.fromEntries(ids.map(id => {
+		const el = document.getElementById(id)
+		return [id, (el.dataset.hermesTree || '-') + ('hermesTreeFolded' in el.dataset ? '+folded' : '')]
+	})), ids)
+}
+
+test('a finished turn hangs each batch of calls from its own tree, across a list and the card after it, and a thought ends the run', async () => {
+	const page = await fixture()
+	try {
+		await activatePlugin(page, source)
+		assert.deepEqual(await marks(page), { a1: 'first', a2: 'last', s1: '-', c1: 'first', card: 'last', d1: 'first', d2: 'last' }, 'equal start times must form one tree; a single call stays a plain row')
+		const heads = await page.evaluate(() => Array.from(document.querySelectorAll('[data-hermes-tree-head]'), head => [head.parentElement.id, head.querySelector('button').textContent, head.querySelector('button').getAttribute('aria-expanded')]))
+		assert.deepEqual(heads, [['a1', '2 tool calls', 'true'], ['c1', '2 tool calls', 'true'], ['d1', '2 tool calls', 'true']])
+		assert.ok(await page.evaluate(() => document.querySelector('#a1 > :first-child').matches('div:not([data-hermes-tree-head])')), 'the native header must stay the row’s first child')
+	} finally { await page.close() }
+})
+
+test('a running turn trees every adjacent call, then splits into batches once it settles', async () => {
+	const page = await fixture({ streaming: true })
+	try {
+		await activatePlugin(page, source)
+		assert.deepEqual(await marks(page), { a1: 'first', a2: 'middle', s1: 'middle', c1: 'middle', card: 'last', d1: 'first', d2: 'last' }, 'live start times are per call, so adjacency decides')
+		await page.evaluate(() => document.querySelector('#marker').removeAttribute('data-message-streaming'))
+		assert.deepEqual(await marks(page), { a1: 'first', a2: 'last', s1: '-', c1: 'first', card: 'last', d1: 'first', d2: 'last' }, 'settling must regroup by batch without a remount')
+	} finally { await page.close() }
+})
+
+test('without timestamps calls are grouped by adjacency, and stored times arriving later split them by batch', async () => {
+	const page = await fixture({ times: true })
+	try {
+		// Desktop replaces a live call's own start with its reply's stored time when the finished turn's history arrives; start from per-call times.
+		await page.evaluate(() => document.querySelectorAll('[data-tool-row] time:first-child').forEach((time, index) => time.setAttribute('datetime', `2026-12-09T10:00:00.${String(index * 10).padStart(3, '0')}Z`)))
+		await activatePlugin(page, source)
+		assert.deepEqual(await marks(page), { a1: '-', a2: '-', s1: '-', c1: '-', card: '-', d1: '-', d2: '-' }, 'distinct start times in a settled turn are single-call batches')
+		await page.evaluate(({ T1, T3 }) => {
+			for (const id of ['a1', 'a2']) document.querySelector(`#${id} time`).setAttribute('datetime', T1)
+			for (const id of ['c1', 'card']) document.querySelector(`#${id} time`).setAttribute('datetime', T3)
+		}, { T1, T3 })
+		const updated = await marks(page)
+		assert.deepEqual([updated.a1, updated.a2, updated.c1, updated.card], ['first', 'last', 'first', 'last'], 'a changed start time must regroup')
+	} finally { await page.close() }
+	const untimed = await fixture({ times: false })
+	try {
+		await activatePlugin(untimed, source)
+		assert.deepEqual(await marks(untimed), { a1: 'first', a2: 'middle', s1: 'middle', c1: 'middle', card: 'last', d1: 'first', d2: 'last' })
+	} finally { await untimed.close() }
+})
+
+async function geometry(page, ids) {
+	return page.evaluate(ids => {
+		const px = value => parseFloat(value)
+		return ids.map(id => {
+			const row = document.getElementById(id)
+			const rect = row.getBoundingClientRect()
+			const head = row.querySelector(':scope > div:first-child')
+			const before = getComputedStyle(row, '::before')
+			const after = getComputedStyle(row, '::after')
+			const button = row.querySelector(':scope > [data-hermes-tree-head] > button')
+			let box = null
+			if (button) {
+				const at = button.getBoundingClientRect()
+				const style = getComputedStyle(button, '::before')
+				box = { left: at.left + px(style.left), top: at.top + px(style.top), width: px(style.width), height: px(style.height) }
+				box.center = { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+				const hit = document.elementFromPoint(box.center.x, box.center.y)
+				box.hit = button.contains(hit)
+			}
+			const native = row.querySelector('[data-slot="disclosure-row-toggle"]')
+			const nativeAt = native.getBoundingClientRect()
+			const title = native.querySelector('[data-slot="tool-title"]')
+			return {
+				id, top: rect.top, bottom: rect.bottom, left: rect.left,
+				indent: head.getBoundingClientRect().left - rect.left,
+				railX: rect.left + px(before.left) + 0.5,
+				railTop: rect.top + px(before.top), railBottom: rect.top + px(before.top) + px(before.height),
+				branch: rect.top + px(after.top), branchStart: rect.left + px(after.left), stroke: before.borderInlineStartWidth, branchStroke: after.borderBlockStartWidth,
+				pointerEvents: before.pointerEvents,
+				lineMiddle: nativeAt.top + nativeAt.height / 2,
+				font: getComputedStyle(title).fontSize,
+				nativeHit: native.contains(document.elementFromPoint(nativeAt.left + 2, nativeAt.top + nativeAt.height / 2)),
+				box
+			}
+		})
+	}, ids)
+}
+
+test('a tree’s rail starts at its box, runs gapless across the list and the card, and ends in an L on the last call’s line', async () => {
+	const page = await fixture()
+	try {
+		await activatePlugin(page, source)
+		const [c1, card] = await geometry(page, ['c1', 'card'])
+		assert.equal(c1.indent, 16, 'calls must be indented one level')
+		assert.ok(c1.box.hit, 'the box must be the plugin’s own button')
+		assert.ok(c1.nativeHit, 'the box must not cover the call’s own toggle')
+		assert.equal(c1.box.center.x, c1.railX, 'the box must sit on the rail')
+		assert.equal(c1.box.center.y, c1.branch, 'the box must sit level with the first call’s branch')
+		assert.equal(c1.branch, c1.lineMiddle, 'the branch must meet the call’s line')
+		assert.equal(c1.railTop, c1.box.top + c1.box.height, 'the rail must start at the box')
+		assert.equal(c1.branchStart, c1.box.left + c1.box.width, 'the first branch must start at the box')
+		assert.equal(c1.railBottom, c1.bottom, 'the rail must reach the end of the first call')
+		assert.equal(card.top, c1.bottom, 'the card after the list must touch it')
+		assert.equal(card.railTop, card.top, 'the rail must continue into the card without a gap')
+		assert.equal(card.railBottom, card.branch, 'the last call must end in an L')
+		assert.equal(card.branch, card.lineMiddle, 'an opened card’s branch must meet its header line, below its padding')
+		for (const line of [c1, card]) {
+			assert.equal(line.stroke, '1px')
+			assert.equal(line.branchStroke, '1px')
+			assert.equal(line.pointerEvents, 'none', 'connectors must not intercept native controls')
+		}
+		const [a1, a2] = await geometry(page, ['a1', 'a2'])
+		assert.equal(a2.top, a1.bottom, 'calls in a list must touch')
+		assert.equal(a1.font, '10px', 'list rows must run one step smaller even where the shell sizes them itself')
+		assert.equal(card.font, a1.font, 'a card must match the list rows beside it')
+		await page.evaluate(() => { document.documentElement.dir = 'rtl' })
+		const [rtl] = await geometry(page, ['c1'])
+		assert.equal(rtl.box.center.x, rtl.railX, 'RTL boxes must sit on the mirrored rail')
+		assert.ok(rtl.box.hit)
+	} finally { await page.close() }
+})
+
+test('the box folds its tree into one labelled line and back, and the choice survives remounts and reloads', async () => {
+	const page = await fixture()
+	try {
+		await activatePlugin(page, source)
+		const box = page.locator('#c1 > [data-hermes-tree-head] > button')
+		await box.click()
+		assert.deepEqual(await marks(page), { a1: 'first', a2: 'last', s1: '-', c1: 'first+folded', card: 'last+folded', d1: 'first', d2: 'last' }, 'only the clicked tree folds')
+		const folded = await page.evaluate(() => ({
+			card: document.querySelector('#card').getClientRects().length,
+			native: getComputedStyle(document.querySelector('#c1 > div:first-child')).visibility,
+			height: document.querySelector('#c1').getBoundingClientRect().height,
+			call: document.querySelector('#a1').getBoundingClientRect().height,
+			label: document.querySelector('#c1 [data-hermes-tree-head] button').getBoundingClientRect().width
+		}))
+		assert.equal(folded.card, 0, 'the other calls must be hidden')
+		assert.equal(folded.native, 'hidden', 'the first call’s own line must give way to the tree’s line')
+		assert.equal(folded.height, folded.call, 'a folded tree must take one line as tall as a call')
+		assert.ok(folded.label > 50, 'the folded line must show its label')
+		const named = page.getByRole('button', { name: '2 tool calls', expanded: false })
+		assert.equal(await named.count(), 1, 'the folded tree must be one named, collapsed button')
+		const [line] = await geometry(page, ['c1'])
+		assert.ok(line.box.hit, 'the plus box must reopen the tree')
+		// A remount (closing and reopening "Worked for") renders every row afresh.
+		await page.evaluate(html => { document.querySelector('[data-slot="aui_thread-content"]').innerHTML = html }, turn())
+		assert.equal((await marks(page)).c1, 'first+folded', 'a remounted tree must keep its fold')
+		await page.reload()
+		await activatePlugin(page, source)
+		assert.equal((await marks(page)).c1, 'first+folded', 'a reloaded tree must keep its fold')
+		await page.locator('#c1 > [data-hermes-tree-head] > button').press('Enter')
+		assert.equal((await marks(page)).c1, 'first', 'the keyboard must reopen it')
+		assert.equal(await page.evaluate(() => document.querySelector('#card').getClientRects().length > 0), true)
+	} finally { await page.close() }
+})
+
+test('trees start folded when lists are not expanded by default, and a saved choice wins over the default', async () => {
+	const page = await fixture({ expandToolCalls: false, choices: { [`batch:${T4}`]: true } })
+	try {
+		await activatePlugin(page, source)
+		const folded = await marks(page)
+		assert.deepEqual([folded.a1, folded.c1, folded.d1], ['first+folded', 'first+folded', 'first'])
+	} finally { await page.close() }
+})
+
+test('switching trees off restores the native rows, switching on brings them back, and disposal leaves nothing behind', async () => {
+	const page = await fixture()
+	try {
+		await activatePlugin(page, source)
+		await page.evaluate(() => window.mountPluginSettings())
+		const treeSwitch = page.getByRole('switch', { name: 'Lists: foldable trees', exact: true })
+		await treeSwitch.click()
+		assert.deepEqual(await marks(page), { a1: '-', a2: '-', s1: '-', c1: '-', card: '-', d1: '-', d2: '-' })
+		const off = await page.evaluate(() => ({ heads: document.querySelectorAll('[data-hermes-tree-head]').length, indent: document.querySelector('#a1 > div').getBoundingClientRect().left - document.querySelector('#a1').getBoundingClientRect().left, rail: getComputedStyle(document.querySelector('#a1'), '::before').content }))
+		assert.deepEqual(off, { heads: 0, indent: 0, rail: 'none' })
+		await treeSwitch.click()
+		assert.equal((await marks(page)).a1, 'first')
+		await page.evaluate(() => window.disposePlugin())
+		assert.deepEqual(await page.evaluate(() => ({ heads: document.querySelectorAll('[data-hermes-tree-head]').length, marked: document.querySelectorAll('[data-hermes-tree]').length, style: document.querySelectorAll('style[data-hermes-tree-toggle]').length })), { heads: 0, marked: 0, style: 0 })
+	} finally { await page.close() }
+})
+
+// A host fixture with the SDK verbs the row uses: config read, the focused chat atom, navigation and the composer draft surface.
+async function timestampsHost(page, { config = false, draft = '', composer = true } = {}) {
+	await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'https://fixture.invalid' })
+	await page.evaluate(({ config, draft, composer }) => {
+		window.calls = []
+		let focused = 'chat-1'
+		const listeners = new Set()
+		history.replaceState(null, '', '#/chat-1?profile=work')
+		window.focusChat = id => { focused = id; for (const listener of listeners) listener(id) }
+		window.pluginHost = {
+			state: { profile: { get: () => 'work' }, focusedStoredSessionId: { get: () => focused, listen: listener => { listeners.add(listener); return () => listeners.delete(listener) } } },
+			request: async (method, params) => {
+				if (method !== 'config.get' || params.key !== 'full') throw new Error(`unexpected ${method}`)
+				return { config: { display: { timestamps: config } } }
+			},
+			navigate: path => { window.calls.push(['navigate', path]) },
+			newChat: async () => { window.calls.push(['newChat']) },
+			composer: composer ? {
+				getDraft: async id => { window.calls.push(['getDraft', id]); return draft },
+				setDraft: async (id, text) => { window.calls.push(['setDraft', id, text]); return true }
+			} : undefined
+		}
+	}, { config, draft, composer })
+}
+const statusOf = page => page.locator('[data-hermes-timestamps-status]').getAttribute('data-hermes-timestamps-status')
+async function openSettings(page, expected) {
+	await page.evaluate(() => window.mountPluginSettings())
+	await page.waitForFunction(expected => document.querySelector('[data-hermes-timestamps-status]')?.dataset.hermesTimestampsStatus === expected, expected)
+}
+
+test('with timestamps off the row is orange, shows the profile’s config command in a selectable field that only its button copies, and prepares a prompt asking the agent to run it in the last chat', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page)
+		await activatePlugin(page, source)
+		await marks(page)
+		// Settings has no focused chat; the row still knows the last one and its route.
+		await page.evaluate(() => { window.focusChat(null); history.replaceState(null, '', '#/settings') })
+		await openSettings(page, 'off')
+		assert.equal(await page.locator('[data-hermes-timestamps-status]').evaluate(el => el.style.color.includes('warning')), true, 'off must read orange, a warning rather than an error')
+		const field = page.getByRole('textbox', { name: 'Command to run on the Hermes host' })
+		assert.equal(await field.inputValue(), 'hermes --profile work config set display.timestamps true')
+		assert.equal(await field.getAttribute('readonly'), '', 'the command must not be editable')
+		assert.equal(await page.getByText('Turn them on', { exact: true }).count(), 1, 'the field must be labelled Turn them on')
+		assert.equal(await page.getByText(/config\.yaml/).count(), 0, 'no explanation line under the status')
+		await page.evaluate(() => navigator.clipboard.writeText('untouched'))
+		await field.evaluate(input => { input.focus(); input.setSelectionRange(0, 6) })
+		assert.equal(await field.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), 'hermes', 'the command must be selectable')
+		assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'untouched', 'selecting must not copy')
+		await page.getByRole('button', { name: 'Copy command', exact: true }).click()
+		await page.getByRole('button', { name: 'Copied', exact: true }).waitFor()
+		assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'hermes --profile work config set display.timestamps true')
+		await page.getByRole('button', { name: 'Prompt the agent to run it' }).click()
+		await page.waitForFunction(() => window.calls.some(call => call[0] === 'setDraft'))
+		assert.deepEqual(await page.evaluate(() => window.calls), [['navigate', '/chat-1?profile=work'], ['getDraft', 'chat-1'], ['setDraft', 'chat-1', 'Run `hermes --profile work config set display.timestamps true` on the Hermes host, then remind me to open a new chat.']], 'back to the last chat by its own route, with the prompt prepared and nothing sent')
+		assert.equal(await page.getByRole('button', { name: /\/timestamps/ }).count(), 0, 'the row must not offer the window-only command')
+	} finally { await page.close() }
+})
+
+test('a draft the user already typed is never replaced: the prompt goes to a new chat', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page, { draft: 'half-written prompt' })
+		await activatePlugin(page, source)
+		await marks(page)
+		await openSettings(page, 'off')
+		await page.getByRole('button', { name: 'Prompt the agent to run it' }).click()
+		await page.waitForFunction(() => window.calls.some(call => call[0] === 'setDraft'))
+		const calls = (await page.evaluate(() => window.calls)).slice(2)
+		assert.deepEqual(calls.map(call => call.slice(0, 2)), [['newChat'], ['setDraft', 'new']])
+		assert.match(calls[1][2], /^Run `hermes --profile work config set display.timestamps true` on the Hermes host/)
+	} finally { await page.close() }
+})
+
+test('timestamps drawn in this window but off in config read green for this window, still offering to keep them', async () => {
+	const page = await fixture()
+	try {
+		await timestampsHost(page)
+		await activatePlugin(page, source)
+		await marks(page)
+		await openSettings(page, 'window')
+		assert.equal(await page.locator('[data-hermes-timestamps-status]').evaluate(el => el.style.color.includes('success')), true, 'on for this window must read green')
+		assert.match(await page.locator('[data-hermes-timestamps-status]').textContent(), /this window only/)
+		assert.deepEqual(await page.getByRole('button').allTextContents().then(names => names.filter(name => /agent/.test(name))), ['Prompt the agent to run it'])
+		assert.equal(await page.getByRole('button', { name: 'Copy command', exact: true }).count(), 1)
+		assert.equal(await page.getByText('Keep them on', { exact: true }).count(), 1)
+	} finally { await page.close() }
+	const configured = await fixture()
+	try {
+		await timestampsHost(configured, { config: true })
+		await activatePlugin(configured, source)
+		await marks(configured)
+		await openSettings(configured, 'on')
+		assert.equal(await configured.locator('[data-hermes-timestamps-command]').count(), 0, 'nothing to run when configured')
+		assert.equal(await configured.getByRole('button', { name: /agent|Copy/ }).count(), 0)
+	} finally { await configured.close() }
+})
+
+test('the row says so when the chat cannot be typed into', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page, { composer: false })
+		await activatePlugin(page, source)
+		await marks(page)
+		await openSettings(page, 'off')
+		await page.getByRole('button', { name: 'Prompt the agent to run it' }).click()
+		await page.getByRole('alert').filter({ hasText: 'copy the command instead' }).waitFor()
+		assert.equal(await statusOf(page), 'off')
+	} finally { await page.close() }
+})
+
+test('several deliveries in one frame cost one layout of their message, and streaming prose costs none', async () => {
+	const page = await fixture()
+	try {
+		await page.evaluate(countSearches)
+		await activatePlugin(page, source)
+		await marks(page)
+		await page.evaluate(() => window.searches.reset())
+		// Separate commits within one frame: three calls arriving and a time changing.
+		await page.evaluate(html => {
+			const steps = document.querySelector('#after [data-tool-steps]')
+			for (const id of ['e1', 'e2', 'e3']) steps.insertAdjacentHTML('beforeend', html.replace(/d1/g, id))
+		}, row('d1', T4))
+		await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)))
+		await page.evaluate(() => document.querySelector('#a1 time').setAttribute('datetime', document.querySelector('#a2 time').getAttribute('datetime')))
+		await marks(page)
+		assert.equal(await page.evaluate(() => window.searches('[data-tool-row]')), 1, 'one layout pass for the frame')
+		assert.equal(await page.evaluate(() => document.querySelector('#d1 [data-hermes-tree-head] button').textContent), '5 tool calls', 'the arrivals must join their batch')
+		await page.evaluate(() => window.searches.reset())
+		await page.evaluate(() => { const p = document.querySelector('.aui-md p'); for (let i = 0; i < 5; i++) p.append(` more invented text ${i}`) })
+		await marks(page)
+		assert.equal(await page.evaluate(() => window.searches('[data-tool-row]')), 0, 'streaming prose must not lay trees out again')
+	} finally { await page.close() }
+})

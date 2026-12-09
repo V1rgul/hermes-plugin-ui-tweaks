@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import wave
 from pathlib import Path
 
@@ -39,7 +40,7 @@ def append(sid, role, *, content, tool_calls=(), **fields):
 	store.messages.append(sid, NewMessage(role=role, content=content, tool_calls=tuple(tool_calls), **fields))
 
 
-suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "long-code")
+suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "long-code", "batches")
 for suffix in suffixes:
 	sid = SessionId(f"ui-tweaks-example-{suffix}")
 	if store.sessions.get(sid) is not None:
@@ -47,6 +48,23 @@ for suffix in suffixes:
 	# A bare "local" row lacks a canonical route and cannot resume; Desktop history is natively adoptable.
 	store.sessions.create(NewSession(session_id=sid, source="desktop", cwd=str(WORKSPACE), profile_name="default"))
 	store.sessions.set_title(sid, f"UI Tweaks — {suffix} (invented)")
+	if suffix == "batches":
+		# Each model reply is stored with its own time, which Desktop gives every call it requested. Text-less replies render as one run of rows, so only those times tell the batches apart; a thought before the last batch ends the run. Explicit times a second apart keep the batches distinct.
+		start = time.time() - 600
+		batches = [
+			("", [("batch-read", "read_file", {"path": str(WORKSPACE / "example.txt")}), ("batch-search", "search_files", {"path": str(WORKSPACE), "pattern": "example"})]),
+			("", [("batch-list", "terminal", {"command": "ls"}), ("batch-status", "terminal", {"command": "git status --short"})]),
+			("", [("batch-single", "read_file", {"path": str(WORKSPACE / "preview.html")})]),
+			("Invented thought before the last batch.", [("batch-after-a", "search_files", {"path": str(WORKSPACE), "pattern": "invented"}), ("batch-after-b", "read_file", {"path": str(WORKSPACE / "example.txt")})]),
+		]
+		append(sid, "user", content="Show invented batches of tool calls.", timestamp=start)
+		for index, (reasoning, calls) in enumerate(batches, 1):
+			at = start + index
+			append(sid, "assistant", content="", reasoning=reasoning or None, timestamp=at, tool_calls=[{"id": ident, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}} for ident, name, args in calls])
+			for offset, (ident, name, args) in enumerate(calls, 1):
+				append(sid, "tool", content=json.dumps({"output": f"Invented result of {ident}", "exit_code": 0}), tool_name=name, tool_call_id=ident, timestamp=at + offset / 10)
+		append(sid, "assistant", content="Invented history for the batch tree check; no model was called.", timestamp=start + len(batches) + 1)
+		continue
 	if suffix == "long-prompts":
 		text = "Invented long history prompt — renderer test only\n" + "\n".join(f"Line {index}: this deliberately long example checks the native prompt clamp." for index in range(1, 13))
 		append(sid, "user", content=text)

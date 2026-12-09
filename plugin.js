@@ -24,6 +24,149 @@ function SettingsGroup({ title, children }) {
 	})
 }
 
+// Splitting a finished turn into batches reads each call's start time, which Hermes draws only while timestamps are on. Desktop has no settings row for them: `display.timestamps` in config.yaml keeps them on, and the `/timestamps` command switches them for the window it is typed in until that window reloads or closes. The plugin leaves the choice to the user: it says which applies and offers the config command, to copy or as a prompt the user sends to the agent.
+function timestampsOn(value) {
+	return value === true || value === 'true' || value === 1 || value === 'on'
+}
+
+// What this window draws, as the tree controller last saw it: a chat call with a time means timestamps are on here, one without means off. Null until a chat call has been seen.
+export const drawnTimestamps = {
+	value: null,
+	listeners: new Set(),
+	set(value) {
+		if (this.value === value) return
+		this.value = value
+		for (const listener of this.listeners) listener(value)
+	}
+}
+
+function configCommand() {
+	const profile = host.state?.profile?.get?.()
+	return `hermes ${profile && profile !== 'default' ? `--profile ${profile} ` : ''}config set display.timestamps true`
+}
+
+// Desktop reads config.yaml again when a new chat opens; Ctrl+R reloads only the in-app browser page.
+function agentPrompt(command) {
+	return `Run \`${command}\` on the Hermes host, then remind me to open a new chat.`
+}
+
+// The chat the user was last in and its route (which names its profile or connection): Settings has no focused chat, so the plugin keeps the last one it saw.
+export const lastChat = { id: null, route: null }
+
+function rememberChat(id) {
+	if (!id) return
+	if (lastChat.id !== id) lastChat.route = null
+	lastChat.id = id
+	const route = globalThis.location?.hash?.slice(1) || ''
+	if (route.startsWith(`/${encodeURIComponent(id)}`)) lastChat.route = route
+}
+
+function chatStore() {
+	return host.state?.focusedStoredSessionId || host.state?.activeSessionId || null
+}
+
+// Back to the chat the user was in, with the prompt in its composer for them to read and send. A draft already typed there is never replaced: the prompt goes to a new chat instead.
+async function preparePrompt(prompt) {
+	const composer = host.composer
+	if (!composer?.setDraft) throw new Error('this Desktop cannot type into the chat; copy the command instead')
+	const stored = chatStore()?.get?.() || lastChat.id
+	let address = 'new'
+	if (stored && host.navigate) {
+		host.navigate(lastChat.id === stored && lastChat.route ? lastChat.route : `/${encodeURIComponent(stored)}`)
+		const draft = await composer.getDraft?.(stored)
+		if (!draft?.trim() || draft.trim() === prompt) address = stored
+	}
+	if (address === 'new') await (host.newChat ? host.newChat() : host.navigate?.('/'))
+	// The composer mounts after the route change; a draft lands once a surface answers for the address.
+	for (let attempt = 0; attempt < 20; attempt += 1) {
+		if (await composer.setDraft(address, prompt)) return
+		await new Promise(resolve => setTimeout(resolve, 150))
+	}
+	throw new Error('the chat did not open; copy the command instead')
+}
+
+function TimestampsStatus() {
+	const [config, setConfig] = useState(typeof host.request === 'function' ? 'checking' : 'unknown')
+	const [drawn, setDrawn] = useState(drawnTimestamps.value)
+	const [failure, setFailure] = useState('')
+	const [copied, setCopied] = useState(false)
+	const mounted = useRef(true)
+	useEffect(() => {
+		mounted.current = true
+		const listener = value => { if (mounted.current) setDrawn(value) }
+		drawnTimestamps.listeners.add(listener)
+		if (typeof host.request === 'function') {
+			host.request('config.get', { key: 'full' })
+				.then(result => { if (mounted.current) setConfig(timestampsOn(result?.config?.display?.timestamps) ? 'on' : 'off') })
+				.catch(() => { if (mounted.current) setConfig('unknown') })
+		}
+		return () => {
+			mounted.current = false
+			drawnTimestamps.listeners.delete(listener)
+		}
+	}, [])
+	// The window's own choice outranks config.yaml until it reloads, as in Desktop.
+	const state = config === 'checking' ? 'checking'
+		: drawn === true ? (config === 'on' ? 'on' : 'window')
+		: drawn === false ? 'off'
+		: config === 'on' ? 'on' : config
+	const command = configCommand()
+	// Orange, not red: without timestamps trees still work, only coarser.
+	const warning = 'var(--color-ds-warning, var(--ui-status-warning, #b45309))'
+	const status = {
+		checking: ['var(--ui-text-secondary)', 'Hermes timestamps: checking…'],
+		on: ['var(--color-ds-success, var(--ui-green, #15803d))', 'Hermes timestamps on: finished turns are split by batch.'],
+		window: ['var(--color-ds-success, var(--ui-green, #15803d))', 'Hermes timestamps on in this window only: finished turns are split by batch until it reloads.'],
+		off: [warning, 'Hermes timestamps off: calls are only grouped by adjacency, not by batch.'],
+		unknown: [warning, 'Hermes timestamps: unknown. Without them, calls are only grouped by adjacency, not by batch.']
+	}[state]
+	const Button = sdk.Button || 'button'
+	const look = sdk.Button ? { size: 'sm', variant: 'outline' } : {}
+	// Desktop's shell icons: Tabler in classic, pixel icons in the redesign. The codicon font is only a fallback: its `clippy` is a clipboard with paste arrows, and classic draws it as such.
+	const icon = (name, codicon) => sdk.icons?.[name] ? jsx(sdk.icons[name], { 'aria-hidden': true }) : sdk.Codicon ? jsx(sdk.Codicon, { name: codicon, 'aria-hidden': true }) : null
+	const prompt = async () => {
+		setFailure('')
+		try { await preparePrompt(agentPrompt(command)) } catch (error) { if (mounted.current) setFailure(String(error?.message || error)) }
+	}
+	const copy = async () => {
+		setFailure('')
+		try {
+			await (sdk.writeClipboardText ? sdk.writeClipboardText(command) : navigator.clipboard.writeText(command))
+			if (mounted.current) setCopied(true)
+		} catch {
+			if (mounted.current) setFailure('copy failed; select the command instead')
+		}
+	}
+	const persistent = state !== 'on' && state !== 'checking'
+	// The command is a read-only field the user can select from; only the clipboard button inside it copies. The Desktop field and button when the SDK has them, plain ones otherwise.
+	// Desktop's field draws its suffix as a passive unit label (no pointer events); the button opts back in, and its negative margins keep the field at its own height. The `xs` field is as tall as the `sm` buttons beside it.
+	const copyButton = jsx(Button, { ...(sdk.Button ? { size: 'icon-xs', variant: 'ghost' } : {}), type: 'button', onClick: copy, style: { display: 'flex', pointerEvents: 'auto', marginBlock: '-0.25rem', marginInlineEnd: '-0.375rem' }, 'aria-label': copied ? 'Copied' : 'Copy command', title: copied ? 'Copied' : 'Copy command', children: icon(copied ? 'Check' : 'Clipboard', copied ? 'check' : 'clippy') ?? (copied ? 'Copied' : 'Copy') })
+	const fieldProps = { readOnly: true, value: command, 'aria-label': 'Command to run on the Hermes host', 'data-hermes-timestamps-command': '', style: { fontFamily: 'var(--font-mono, ui-monospace, monospace)', userSelect: 'text', cursor: 'text' } }
+	const field = sdk.Input
+		? jsx(sdk.Input, { ...fieldProps, size: 'xs', suffix: copyButton })
+		: jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', width: '100%' }, children: [jsx('input', { ...fieldProps, style: { ...fieldProps.style, flex: 1, minWidth: 0 } }), copyButton] })
+	// The row explains the switch above it, so it sits under it like a continuation of that row.
+	return jsx('div', {
+		'data-hermes-timestamps-row': '',
+		style: { marginTop: '-0.75rem' },
+		children: jsx(ListRow, {
+			wide: true,
+			title: jsx('span', { 'data-hermes-timestamps-status': state, style: { color: status[0] }, children: status[1] }),
+			description: state === 'on' ? 'Set by display.timestamps in this Hermes profile’s config.yaml, or by /timestamps in this window.' : null,
+			below: persistent
+				? jsxs('div', { style: { marginTop: '0.5rem' }, children: [
+					jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem' }, children: [
+						jsx('span', { style: { fontSize: 'var(--conversation-caption-font-size)', color: 'var(--ui-text-tertiary)' }, children: state === 'window' ? 'Keep them on' : 'Turn them on' }),
+						jsx('span', { style: { display: 'inline-flex', width: `min(100%, calc(${command.length}ch + 3rem))`, fontFamily: 'var(--font-mono, ui-monospace, monospace)', fontSize: '0.75rem' }, children: field }),
+						jsxs(Button, { ...look, type: 'button', onClick: prompt, children: [icon('Play', 'play'), 'Prompt the agent to run it'] })
+					] }),
+					failure ? jsx('span', { role: 'alert', style: { display: 'block', marginTop: '0.25rem', color: warning }, children: `Could not do it: ${failure}` }) : null
+				] })
+				: null
+		})
+	})
+}
+
 function SettingsPage({ getPreferences, updatePreference }) {
 	const [preferences, setPreferences] = useState(getPreferences)
 	const change = key => on => setPreferences(updatePreference(key, on))
@@ -33,16 +176,17 @@ function SettingsPage({ getPreferences, updatePreference }) {
 				title: 'Tool calls',
 				children: [
 					jsx(ToggleRow, {
-						label: 'Lists: expand by default',
-						description: 'Show the list of calls without opening every call’s input/output details.',
-						checked: preferences.expandToolCalls,
-						onChange: change('expandToolCalls')
-					}),
-					jsx(ToggleRow, {
-						label: 'Lists: tree toggle instead of summary line',
-						description: 'Open lists drop their summary line; a minus box at the top of the tree folds them. Folded lists keep their summary, with a plus box.',
+						label: 'Lists: foldable trees',
+						description: 'Calls in a row hang from a tree with a minus box that folds them into one line. With Hermes timestamps on, a finished turn gets one tree per batch of calls the model sent together; while a turn runs, all adjacent calls share one.',
 						checked: preferences.treeToggle,
 						onChange: change('treeToggle')
+					}),
+					jsx(TimestampsStatus, {}),
+					jsx(ToggleRow, {
+						label: 'Lists: expand by default',
+						description: 'Trees start unfolded, without opening every call’s input/output details. Opening “Worked for” shows them as they were left.',
+						checked: preferences.expandToolCalls,
+						onChange: change('expandToolCalls')
 					}),
 					jsx(ToggleRow, {
 						label: 'File edits: fold diffs by default',
@@ -163,7 +307,7 @@ const toolBlock = `${scope} > :is([data-tool-row], [data-tool-group])`
 
 // Keep connectors inside each row's clipping boundary; a gapless list joins their vertical strokes.
 // The last branch stops at its header, even when its result is open.
-// Tool lines run one native step smaller (11→10px text, 18→16px lines at 100% chat text scale) and touch each other, so a run of calls and the cards around it read as one tree. Overriding the native tokens rather than sizes keeps the ticker window, reel stride and connector midpoints on one value; the message captures the native values so opened results get them back.
+// Tool lines run one native step smaller (11→10px text, 18→16px lines at 100% chat text scale) and touch each other, so a run of calls and the cards around it read as one tree. Overriding the native tokens rather than sizes keeps the ticker window, reel stride and connector midpoints on one value; the message captures the native values so opened results get them back. Hermes 1.0's redesigned shell sets its own size on every closed row of a chat list, which outranks the list's tokens, so those rows take the reduced tokens themselves.
 export const toolLayoutStyles = `
 ${scope} {
 	--hermes-ui-tweaks-tool-font-size: var(--conversation-tool-font-size);
@@ -173,7 +317,11 @@ ${toolBlock} {
 	--conversation-tool-font-size: calc(var(--hermes-ui-tweaks-tool-font-size) * 10 / 11);
 	--conversation-line-height: calc(var(--hermes-ui-tweaks-line-height) * 8 / 9);
 }
-${scope} [data-tool-row] > :not(:first-child) {
+${scope} [data-tool-group]:not([data-tool-summarized]) [data-tool-row] {
+	--conversation-tool-font-size: calc(var(--hermes-ui-tweaks-tool-font-size) * 10 / 11) !important;
+	--conversation-line-height: calc(var(--hermes-ui-tweaks-line-height) * 8 / 9) !important;
+}
+${scope} [data-tool-row] > :not(:first-child, [data-hermes-tree-head]) {
 	--conversation-tool-font-size: var(--hermes-ui-tweaks-tool-font-size);
 	--conversation-line-height: var(--hermes-ui-tweaks-line-height);
 	font-size: var(--hermes-ui-tweaks-tool-font-size);
@@ -358,13 +506,355 @@ ${openRun} > div:not([data-tool-ticker]) > [data-tool-row]:first-child::after {
 }
 `
 
-export function installTreeToggle(doc = document, getPreferences = () => defaultPreferences) {
+// Hermes 1.0 draws a chat's calls as a flat work log, one row per call with no summary line, and folds a finished turn as a whole under "Worked for". The plugin hangs calls in a row from a tree again, with the same box on its rail, and folds the tree into one line of its own. Rows of a finished turn carry the start time of the stored model reply that requested them, so equal start times split a run into the batches the model sent. A running turn stamps each call on this computer as its start arrives, so its trees span every adjacent call instead.
+const treeHead = '[data-hermes-tree-head]'
+const treeRow = `${scope} [data-hermes-tree]`
+const treeFirst = `${scope} [data-hermes-tree="first"]`
+const foldedHead = `${scope} [data-hermes-tree="first"][data-hermes-tree-folded]`
+const railColor = 'var(--ui-text-quaternary, var(--ui-text-tertiary, currentColor))'
+// A call's line is at least as tall as its glyph, which Hermes 1.0's redesigned shell sets to 1rem in lists whatever the line height. An opened call is a bordered card whose header line sits below its padding. The rail's joints follow that line.
+const rowLine = 'var(--hermes-ui-tweaks-row-line)'
+const lineTop = 'var(--hermes-ui-tweaks-line-top, 0px)'
+const lineMiddle = `calc(${lineTop} + ${rowLine} / 2)`
+export const toolTreeStyles = `
+${scope} {
+	--hermes-ui-tweaks-toggle: 0.5625rem;
+}
+${treeRow} {
+	--hermes-ui-tweaks-row-line: max(var(--conversation-line-height), 1rem);
+	position: relative;
+	padding-inline-start: 1rem;
+	box-sizing: border-box;
+	min-width: 0;
+}
+${treeRow}[data-tool-open] {
+	--hermes-ui-tweaks-line-top: calc(0.375rem + 1px);
+}
+${treeRow}::before,
+${treeRow}::after {
+	content: '';
+	position: absolute;
+	inset-inline-start: 0.375rem;
+	pointer-events: none;
+	border: 0 solid ${railColor};
+}
+${treeRow}::before {
+	inset-block: 0;
+	border-inline-start-width: 1px;
+}
+${treeFirst}::before {
+	inset-block-start: calc(${lineMiddle} + ${toggleBox} / 2);
+}
+${scope} [data-hermes-tree="last"]::before {
+	inset-block-end: auto;
+	block-size: ${lineMiddle};
+}
+${treeRow}::after {
+	inset-block-start: ${lineMiddle};
+	inline-size: 0.5rem;
+	border-block-start-width: 1px;
+}
+${treeFirst}::after {
+	inset-inline-start: calc(0.375rem + 0.5px + ${toggleBox} / 2);
+	inline-size: calc(0.5rem - 0.5px - ${toggleBox} / 2);
+}
+${scope} > [data-tool-row]:is([data-hermes-tree="middle"], [data-hermes-tree="last"]),
+${scope} > [data-tool-group]:has([data-tool-steps] > [data-tool-row]:first-child:is([data-hermes-tree="middle"], [data-hermes-tree="last"])) {
+	margin-block-start: 0 !important;
+}
+${scope} ${treeHead} {
+	position: absolute;
+	inset-block-start: ${lineTop};
+	inset-inline-start: 0;
+	z-index: 1;
+	inline-size: 1rem;
+	block-size: ${rowLine};
+}
+${scope} ${treeHead} > button {
+	position: relative;
+	display: block;
+	box-sizing: border-box;
+	inline-size: 100%;
+	block-size: 100%;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	line-height: ${rowLine};
+	text-align: start;
+	cursor: pointer;
+}
+${scope} ${treeHead} > button:hover {
+	color: var(--ui-text-secondary, currentColor);
+}
+${scope} ${treeHead} > button::before {
+	content: '';
+	position: absolute;
+	inset-inline-start: calc(0.375rem + 0.5px - ${toggleBox} / 2);
+	inset-block-start: calc(${rowLine} / 2 - ${toggleBox} / 2);
+	inline-size: ${toggleBox};
+	block-size: ${toggleBox};
+	box-sizing: border-box;
+	border: 1px solid currentColor;
+	border-radius: 2px;
+	background: linear-gradient(currentColor, currentColor) center / 5px 1px no-repeat;
+}
+${scope} ${treeHead} > button > span {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+${scope} [data-hermes-tree][data-hermes-tree-folded]:not([data-hermes-tree="first"]),
+${foldedHead} > :not(:first-child, ${treeHead}) {
+	display: none !important;
+}
+${foldedHead} {
+	border-color: transparent !important;
+	background: none !important;
+}
+${foldedHead} > :first-child {
+	visibility: hidden;
+}
+${foldedHead}::before,
+${foldedHead}::after {
+	content: none;
+}
+${foldedHead} > ${treeHead} {
+	inset: 0;
+	inline-size: auto;
+	block-size: auto;
+}
+${foldedHead} > ${treeHead} > button {
+	display: flex;
+	align-items: center;
+	padding-inline-start: 1rem;
+}
+${foldedHead} > ${treeHead} > button::before {
+	inset-block-start: calc(50% - ${toggleBox} / 2);
+	background:
+		linear-gradient(currentColor, currentColor) center / 5px 1px no-repeat,
+		linear-gradient(currentColor, currentColor) center / 1px 5px no-repeat;
+}
+${foldedHead} > ${treeHead} > button > span {
+	position: static;
+	display: block;
+	inline-size: auto;
+	block-size: auto;
+	overflow: hidden;
+	clip-path: none;
+	text-overflow: ellipsis;
+}
+`
+
+const streamingMarker = '[data-slot="aui_message-streaming-marker"][data-message-streaming="true"]'
+const turnSelector = '[data-slot="aui_response-group"], [data-slot="aui_assistant-message-root"]'
+const treeChoiceLimit = 512
+
+// The call's own start time: the first time in its header line, never one inside its opened result.
+function startTime(row) {
+	return row.querySelector(':scope > div:first-child [data-slot="timeline-timestamp"] > time')?.getAttribute('datetime') || null
+}
+
+// The chat's own call rows: not those of a list with a native summary line (older Hermes, or a record shown outside a chat), which the summary restyle above serves, nor a card's records, a live ticker's reel, rows folded under an approval or rows nested in another row.
+function chatRows(content) {
+	return Array.from(content.querySelectorAll('[data-tool-row]')).filter(row =>
+		row.closest(scope) === content
+		&& !row.closest('[inert], [aria-hidden="true"], [data-tool-summarized], [data-tool-records], [data-tool-ticker]')
+		&& !row.parentElement.closest('[data-tool-row]')
+		&& !row.closest('[data-tool-group]')?.querySelector(':scope > [data-tool-summary]'))
+}
+
+// Rows sit in a list or stand alone as cards; either way their block is a child of the message content. Two rows are adjacent when they share a block or only boxless elements separate theirs, so text, a thought or another card ends the run.
+function runsOf(content, rows) {
+	const children = Array.from(content.children)
+	const position = new Map(children.map((child, index) => [child, index]))
+	const blockOf = row => {
+		let node = row
+		while (node.parentElement !== content) node = node.parentElement
+		return node
+	}
+	const runs = []
+	let previous = null
+	for (const row of rows) {
+		const block = blockOf(row)
+		let adjacent = previous !== null
+		if (adjacent && block !== previous) {
+			for (let index = position.get(previous) + 1; index < position.get(block); index += 1) {
+				if (children[index].getClientRects().length) { adjacent = false; break }
+			}
+		}
+		if (adjacent) runs.at(-1).push(row)
+		else runs.push([row])
+		previous = block
+	}
+	return runs
+}
+
+export function installToolTrees(doc = document, getPreferences = () => defaultPreferences, storage = null) {
+	const win = doc.defaultView
 	const style = doc.createElement('style')
 	style.dataset.hermesTreeToggle = ID
 	doc.head.append(style)
-	const refresh = () => { style.textContent = getPreferences().treeToggle ? treeToggleStyles : '' }
+	const saved = (() => { try { return storage?.get('treeChoices', {}) } catch { return {} } })()
+	// Fold choices keyed by a tree's first start time survive remounts and reloads; trees without a time remember theirs while their first row stays mounted.
+	const choices = new Map(saved && typeof saved === 'object' && !Array.isArray(saved) ? Object.entries(saved).filter(([, open]) => typeof open === 'boolean') : [])
+	const rowChoices = new WeakMap()
+	const dirty = new Set()
+	let frameId = null
+	let disposed = false
+
+	function remember(key, first, open) {
+		if (!key) { rowChoices.set(first, open); return }
+		choices.delete(key)
+		choices.set(key, open)
+		while (choices.size > treeChoiceLimit) choices.delete(choices.keys().next().value)
+		try { storage?.set('treeChoices', Object.fromEntries(choices)) } catch {}
+	}
+
+	// One capture listener serves every head, before Hermes's own handlers see the click (keyboard activation included).
+	function onClick(event) {
+		const button = event.target?.closest?.(`${treeHead} > button`)
+		const head = button?.parentElement
+		const first = head?.parentElement
+		const content = first?.closest(scope)
+		if (!content || first.dataset.hermesTree !== 'first') return
+		event.stopPropagation()
+		remember(head.dataset.hermesTreeKey || null, first, button.getAttribute('aria-expanded') !== 'true')
+		layout(content)
+		observer.takeRecords()
+	}
+
+	function headFor(first, count, open, key) {
+		let head = first.querySelector(`:scope > ${treeHead}`)
+		if (!head) {
+			head = doc.createElement('span')
+			head.dataset.hermesTreeHead = ''
+			const button = doc.createElement('button')
+			button.type = 'button'
+			button.append(doc.createElement('span'))
+			head.append(button)
+		}
+		// Last, so the native header stays the row's first child for Hermes's own rules.
+		if (first.lastElementChild !== head) first.append(head)
+		const button = head.firstElementChild
+		const label = `${count} tool calls`
+		if (button.firstElementChild.textContent !== label) button.firstElementChild.textContent = label
+		if (button.getAttribute('aria-expanded') !== String(open)) button.setAttribute('aria-expanded', String(open))
+		if (head.dataset.hermesTreeKey !== (key || '')) head.dataset.hermesTreeKey = key || ''
+	}
+
+	function mark(row, position, folded) {
+		if (row.dataset.hermesTree !== position) row.dataset.hermesTree = position
+		if (folded !== ('hermesTreeFolded' in row.dataset)) {
+			if (folded) row.dataset.hermesTreeFolded = ''
+			else delete row.dataset.hermesTreeFolded
+		}
+	}
+
+	function unmark(row) {
+		delete row.dataset.hermesTree
+		delete row.dataset.hermesTreeFolded
+	}
+
+	function layout(content) {
+		const marked = new Set()
+		if (getPreferences().treeToggle) {
+			const turn = content.closest(turnSelector) || content
+			const settled = !turn.querySelector(streamingMarker)
+			const rows = chatRows(content)
+			if (rows.length) drawnTimestamps.set(rows.some(row => startTime(row) !== null))
+			for (const run of runsOf(content, rows)) {
+				const starts = run.map(startTime)
+				const byStart = settled && starts.every(Boolean)
+				const trees = []
+				run.forEach((row, index) => {
+					if (index && (!byStart || starts[index] === starts[index - 1])) trees.at(-1).push(row)
+					else trees.push([row])
+				})
+				for (const rows of trees) {
+					if (rows.length < 2) continue
+					const first = rows[0]
+					const start = startTime(first)
+					const key = start ? `${byStart ? 'batch' : 'run'}:${start}` : null
+					const open = (key ? choices.get(key) : rowChoices.get(first)) ?? getPreferences().expandToolCalls
+					rows.forEach((row, index) => {
+						marked.add(row)
+						mark(row, index === 0 ? 'first' : index === rows.length - 1 ? 'last' : 'middle', !open)
+					})
+					headFor(first, rows.length, open, key)
+				}
+			}
+		}
+		for (const row of content.querySelectorAll('[data-hermes-tree]')) if (!marked.has(row)) unmark(row)
+		for (const head of content.querySelectorAll(treeHead)) if (head.parentElement?.dataset.hermesTree !== 'first') head.remove()
+	}
+
+	function flush() {
+		frameId = null
+		if (disposed) return
+		for (const content of dirty) if (content.isConnected) layout(content)
+		dirty.clear()
+		// Only this flush's own head insertions are pending here; native commits run in other tasks.
+		observer.takeRecords()
+	}
+
+	function schedule() {
+		if (frameId === null && dirty.size) frameId = win.requestAnimationFrame(flush)
+	}
+
+	const observer = new win.MutationObserver(records => {
+		for (const record of records) {
+			const target = record.target.nodeType === 1 ? record.target : record.target.parentElement
+			if (!target) continue
+			// A turn starting or settling switches its trees between adjacency and batches.
+			if (record.attributeName === 'data-message-streaming') {
+				const turn = target.closest(turnSelector)
+				if (turn) for (const content of turn.querySelectorAll(scope)) dirty.add(content)
+				continue
+			}
+			// Streaming prose and thoughts change no run; a block they add or remove is a mutation of the content itself.
+			if (target.closest('.aui-md, [data-slot^="aui_thinking"]')) continue
+			const content = target.closest(scope)
+			if (content) {
+				dirty.add(content)
+				continue
+			}
+			for (const node of record.addedNodes) {
+				if (node.nodeType !== 1) continue
+				if (node.matches(scope)) dirty.add(node)
+				for (const inner of node.querySelectorAll(scope)) dirty.add(inner)
+			}
+		}
+		schedule()
+	})
+	observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['datetime', 'data-message-streaming'] })
+	doc.addEventListener('click', onClick, true)
+
+	function refresh() {
+		style.textContent = getPreferences().treeToggle ? treeToggleStyles + toolTreeStyles : ''
+		for (const content of doc.querySelectorAll(scope)) dirty.add(content)
+		if (frameId !== null) win.cancelAnimationFrame(frameId)
+		flush()
+	}
 	refresh()
-	return { refresh, dispose: () => style.remove() }
+
+	return {
+		refresh,
+		dispose() {
+			disposed = true
+			observer.disconnect()
+			doc.removeEventListener('click', onClick, true)
+			if (frameId !== null) win.cancelAnimationFrame(frameId)
+			for (const head of doc.querySelectorAll(treeHead)) head.remove()
+			for (const row of doc.querySelectorAll('[data-hermes-tree]')) unmark(row)
+			style.remove()
+		}
+	}
 }
 
 // Native expanded calls cap output/payloads at 5rem (about four lines), error bodies at 14rem and diffs at 12rem, so reading a result means scrolling a tiny box. Triple each cap; max-height leaves short results at their natural height. The viewport bound keeps a long result one scroller that fits on screen. The review pane's diffs sit outside tool rows and keep their own sizing.
@@ -1236,8 +1726,8 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 export default {
 	id: ID,
 	name: NAME,
-	description: 'Full-width previews, tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.11.0',
+	description: 'Full-width previews, foldable tool-call trees split by batch, tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
+	version: '0.12.0',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences
@@ -1249,10 +1739,16 @@ export default {
 		ctx.onDispose(status.dispose)
 		const prompts = installPromptTextDefaults(document, getPreferences)
 		ctx.onDispose(prompts.dispose)
-		const tree = installTreeToggle(document, getPreferences)
+		const tree = installToolTrees(document, getPreferences, ctx.storage)
 		ctx.onDispose(tree.dispose)
-		for (const store of [host.state.focusedStoredSessionId || host.state.activeSessionId, host.state.profile, host.state.connectionId]) {
-			if (store?.listen) ctx.onDispose(store.listen(status.navigate))
+		const chats = chatStore()
+		const remember = () => rememberChat(chats?.get?.())
+		remember()
+		window.addEventListener('hashchange', remember)
+		ctx.onDispose(() => window.removeEventListener('hashchange', remember))
+		// One listener on the focused chat serves both the status stack and the chat memory.
+		for (const store of [chats, host.state.profile, host.state.connectionId]) {
+			if (store?.listen) ctx.onDispose(store.listen(store === chats ? (...args) => { rememberChat(args[0]); status.navigate(...args) } : status.navigate))
 		}
 		// Older hosts without the state atoms keep every other tweak.
 		let duplicates = null

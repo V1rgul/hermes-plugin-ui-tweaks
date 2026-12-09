@@ -463,6 +463,8 @@ test('repeated plugin reloads leave one controller and do not fight manual choic
 test('a mutation delivery searches a newly mounted run once, and its defaults still apply', async () => {
 	const page = await fixture([{ id: 'run', rows: [ordinary, edit] }])
 	try {
+		// Trees have their own discovery and cost test (tool-trees.test.mjs); this counts the defaults controller's.
+		await page.evaluate(key => localStorage.setItem(key, JSON.stringify({ treeToggle: false })), preferenceStorageKey)
 		await page.evaluate(countSearches)
 		await activate(page)
 		await settle(page)
@@ -487,7 +489,7 @@ test('a mutation delivery searches a newly mounted run once, and its defaults st
 test('with both tool defaults off, nothing is searched, and re-enabling applies them without overriding manual choices', async () => {
 	const page = await fixture([{ id: 'run', rows: [{ id: 'run-read' }, { id: 'run-search' }] }, { id: 'edits', rows: [{ id: 'edits-read' }, edit] }])
 	try {
-		await page.evaluate(key => localStorage.setItem(key, JSON.stringify({ expandToolCalls: false, foldFileEdits: false })), preferenceStorageKey)
+		await page.evaluate(key => localStorage.setItem(key, JSON.stringify({ expandToolCalls: false, foldFileEdits: false, treeToggle: false })), preferenceStorageKey)
 		await page.evaluate(countSearches)
 		await activate(page)
 		// While off: a list opened then closed again, and an edit's diff closed then reopened.

@@ -17,8 +17,8 @@ const bundle = await build({
 					jsx('p', { children: description })
 				] })
 			}
-			function ListRow({ title, description, action }) {
-				return jsxs('div', { children: [jsx('span', { children: title }), jsx('p', { children: description }), action] })
+			function ListRow({ title, description, action, below }) {
+				return jsxs('div', { children: [jsx('span', { children: title }), jsx('p', { children: description }), action, below] })
 			}
 			window.pluginReact = { useEffect, useRef, useState, createRoot, jsx, jsxs, ToggleRow, ListRow }
 		`

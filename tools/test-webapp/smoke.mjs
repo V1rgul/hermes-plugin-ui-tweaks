@@ -11,7 +11,8 @@ async function smoke(page, context, shot) {
 	const drawersKey = 'hermes.desktop.collapsedStatusDrawers.v1'
 	const opensKey = 'hermes.plugin.hermes-wide-previews.openStatusDrawers'
 	const queueKey = 'hermes.desktop.composerQueue.v1'
-	const keys = [preferencesKey, disclosuresKey, hideDiffsKey, decisionsKey, drawersKey, opensKey, queueKey]
+	const treeChoicesKey = 'hermes.plugin.hermes-wide-previews.treeChoices'
+	const keys = [preferencesKey, disclosuresKey, hideDiffsKey, decisionsKey, drawersKey, opensKey, queueKey, treeChoicesKey]
 	const saved = await page.evaluate(keys => Object.fromEntries(keys.map(key => [key, localStorage.getItem(key)])), keys)
 	const errors = []
 	page.on('pageerror', error => errors.push(error.message))
@@ -27,11 +28,24 @@ async function smoke(page, context, shot) {
 		if (await later.isVisible()) await later.click()
 		const decline = page.getByRole('button', { name: 'No thanks', exact: true })
 		if (await decline.isVisible()) await decline.click()
+		// Hermes 1.0 introduces its redesigned shell once per profile.
+		const newLook = page.getByRole('button', { name: "Let's get to work", exact: true })
+		if (await newLook.isVisible()) await newLook.click()
 	}
 	const route = async hash => {
 		await page.evaluate(hash => { location.hash = hash }, hash)
 	}
-	const groupToggle = () => page.locator('[data-tool-group] > [data-tool-summary] button[aria-expanded]').first()
+	// Hermes 1.0 folds a finished turn's work under one "Worked for" line; its calls mount only while it is open.
+	const workToggle = () => page.locator('[data-slot="aui_turn-work-summary"] button[aria-expanded]').first()
+	const openWork = async () => {
+		await workToggle().waitFor()
+		if (await workToggle().getAttribute('aria-expanded') !== 'true') await workToggle().click()
+		await expanded(workToggle(), true)
+	}
+	const treeMarks = () => page.evaluate(() => Array.from(document.querySelectorAll('[data-slot="aui_assistant-message-content"] [data-tool-row]'), row => (row.dataset.hermesTree || '-') + ('hermesTreeFolded' in row.dataset ? '+folded' : '')).join(' '))
+	const awaitMarks = async (expected, message) => {
+		await page.waitForFunction(expected => Array.from(document.querySelectorAll('[data-slot="aui_assistant-message-content"] [data-tool-row]'), row => (row.dataset.hermesTree || '-') + ('hermesTreeFolded' in row.dataset ? '+folded' : '')).join(' ') === expected, expected, { timeout: 10000 }).catch(async () => { throw new Error(`${message}, got ${await treeMarks()}`) })
+	}
 	const statusToggle = () => page.locator('[data-slot="status-drawer-toggle"]').first()
 	const queueToggle = () => page.locator('[data-slot="composer-status-stack"] .status-section-trigger:has(.codicon-layers, .codicon-debug-pause)').first()
 	const queuedTextToggle = () => page.locator('[data-slot="status-row"]').filter({ hasText: 'Invented queued prompt 1 — renderer test only' }).locator('.status-row-actions button[aria-expanded]').first()
@@ -96,88 +110,90 @@ async function smoke(page, context, shot) {
 		await page.reload()
 		await ready()
 		await route('/ui-tweaks-example-tools')
-		await expanded(groupToggle(), true)
+		await page.getByText('Invented history for testing only.', { exact: false }).waitFor()
+		await openWork()
 		await expanded(editToggle(), false)
-		check(await page.locator('[data-tool-row]').count() >= 3, 'Real tool group must render its read/search rows and the separate edit')
-		const indentation = await page.locator('[data-tool-group]').first().evaluate(el => {
-			const summary = el.querySelector('[data-tool-summary]').getBoundingClientRect()
-			const row = el.querySelector('[data-tool-row] > div:first-child').getBoundingClientRect()
-			return row.x - summary.x
-		})
-		check(Math.abs(indentation - 16) < 1, `Tool indentation must be 16px, got ${indentation}`)
-		report.checks.push('native tool group expanded, edit folded, rows indented 16px')
+		check(await page.locator('[data-tool-row]').count() >= 3, 'Real tool rows must render the read/search list and the separate edit')
+		await awaitMarks('first middle last', 'One stored batch across the list and the separate edit card must form one tree')
 		// Hit tests need the startup Connecting overlay gone: it covers the shell while the app underneath is already interactive.
 		await page.getByText(/^connecting[.… ]*$/i).waitFor({ state: 'hidden' })
-		const connectors = await page.locator('[data-tool-group]').first().evaluate(el => {
-			const summary = el.querySelector('[data-tool-summary]')
-			const toggle = summary.querySelector('button[aria-expanded]')
+		const connectors = await page.evaluate(() => {
+			const rows = Array.from(document.querySelectorAll('[data-slot="aui_assistant-message-content"] [data-hermes-tree]'))
+			const toggle = rows[0].querySelector(':scope > [data-hermes-tree-head] > button')
 			const at = toggle.getBoundingClientRect()
 			const box = getComputedStyle(toggle, '::before')
 			const boxRect = { left: at.left + parseFloat(box.left), top: at.top + parseFloat(box.top), width: parseFloat(box.width), height: parseFloat(box.height) }
 			const center = { x: boxRect.left + boxRect.width / 2, y: boxRect.top + boxRect.height / 2 }
-			const first = el.querySelector(':scope > div > [data-tool-row] button[aria-expanded]')
+			const first = rows[0].querySelector('[data-slot="disclosure-row-toggle"]')
 			const firstAt = first.getBoundingClientRect()
+			const hit = document.elementFromPoint(center.x, center.y)
 			return {
-				summaryHeight: summary.getBoundingClientRect().height,
-				groupTop: el.getBoundingClientRect().top,
 				box: boxRect,
-				boxHit: toggle.contains(document.elementFromPoint(center.x, center.y)),
-				hitTag: (({ tagName, className, dataset }) => `${tagName} ${String(className).slice(0, 60)} ${JSON.stringify(dataset)}`)(document.elementFromPoint(center.x, center.y) || { tagName: 'none', className: '', dataset: {} }),
+				boxHit: toggle.contains(hit),
+				hitTag: (({ tagName, className, dataset }) => `${tagName} ${String(className).slice(0, 60)} ${JSON.stringify(dataset)}`)(hit || { tagName: 'none', className: '', dataset: {} }),
 				firstHit: first.contains(document.elementFromPoint(firstAt.left + 4, firstAt.top + firstAt.height / 2)),
+				indent: rows[0].querySelector(':scope > div:first-child').getBoundingClientRect().left - rows[0].getBoundingClientRect().left,
 				name: toggle.textContent.trim(),
-				rows: Array.from(el.querySelectorAll(':scope > div > [data-tool-row]'), row => {
+				rows: rows.map(row => {
 					const rect = row.getBoundingClientRect()
 					const before = getComputedStyle(row, '::before')
 					const after = getComputedStyle(row, '::after')
-					return { top: rect.top, content: before.content, railTop: rect.top + parseFloat(before.top), bottom: rect.top + parseFloat(before.top) + parseFloat(before.height), branch: rect.top + parseFloat(after.top), stroke: before.borderInlineStartWidth, branchStroke: after.borderBlockStartWidth, pointerEvents: before.pointerEvents }
+					return { top: rect.top, bottom: rect.bottom, content: before.content, railTop: rect.top + parseFloat(before.top), railBottom: rect.top + parseFloat(before.top) + parseFloat(before.height), branch: rect.top + parseFloat(after.top), stroke: before.borderInlineStartWidth, branchStroke: after.borderBlockStartWidth, pointerEvents: before.pointerEvents }
 				})
 			}
 		})
-		check(connectors.rows.length >= 2, 'Native group must expose multiple branches')
-		check(connectors.summaryHeight === 0 && Math.abs(connectors.rows[0].top - connectors.groupTop) < 1, 'An open list must drop its summary line and start with its first call')
-		check(connectors.boxHit && connectors.name.length > 0, `The minus box must be the native, still labelled summary toggle, got ${JSON.stringify({ box: connectors.box, hit: connectors.boxHit, name: connectors.name, hitTag: connectors.hitTag })}`)
-		check(connectors.firstHit, 'The hidden summary must not cover the first call’s toggle')
+		check(Math.abs(connectors.indent - 16) < 1, `Tree calls must be indented 16px, got ${connectors.indent}`)
+		check(connectors.boxHit && connectors.name === '3 tool calls', `The minus box must be the tree's own labelled button, got ${JSON.stringify({ box: connectors.box, hit: connectors.boxHit, name: connectors.name, hitTag: connectors.hitTag })}`)
+		check(connectors.firstHit, 'The box must not cover the first call’s own toggle')
 		check(Math.abs(connectors.rows[0].branch - (connectors.box.top + connectors.box.height / 2)) < 1, 'The box must sit level with the first call')
 		check(Math.abs(connectors.rows[0].railTop - (connectors.box.top + connectors.box.height)) < 1, 'Tree rail must start at the box without a gap')
 		for (const [index, line] of connectors.rows.entries()) {
-			check(line.content === '""' && line.stroke === '1px' && line.branchStroke === '1px', 'Each native row must paint both connector strokes')
+			check(line.content === '""' && line.stroke === '1px' && line.branchStroke === '1px', 'Each tree row must paint both connector strokes')
 			check(line.pointerEvents === 'none', 'Connectors must not intercept native controls')
-			if (index) check(Math.abs(connectors.rows[index - 1].bottom - line.railTop) < 1, 'Native tree rail must stay continuous between calls')
+			if (index) check(Math.abs(connectors.rows[index - 1].railBottom - line.railTop) < 1 && Math.abs(connectors.rows[index - 1].bottom - line.top) < 1, `Tree rail must stay continuous between calls, including into the edit card: ${JSON.stringify(connectors.rows)}`)
 		}
-		check(Math.abs(connectors.rows.at(-1).bottom - connectors.rows.at(-1).branch) < 1, 'Last native branch must end in an L')
-		report.checks.push('open list drops its summary for a minus box on a continuous tree rail, final L, noninteractive decoration')
-		const sizes = await page.locator('[data-tool-group]').first().evaluate(el => {
+		check(Math.abs(connectors.rows.at(-1).railBottom - connectors.rows.at(-1).branch) < 1, 'Last branch must end in an L')
+		report.checks.push('one stored batch across the list and the separate edit card forms one tree: box on a continuous rail, final L, noninteractive decoration')
+		const sizes = await page.evaluate(() => {
+			const content = document.querySelector('[data-slot="aui_assistant-message-content"]')
 			// A probe in the message content resolves Desktop's own token there, outside the tool blocks.
 			const probe = document.createElement('span')
 			probe.style.fontSize = 'var(--conversation-tool-font-size)'
-			el.parentElement.append(probe)
+			content.append(probe)
 			const native = parseFloat(getComputedStyle(probe).fontSize)
 			probe.remove()
-			const labelFont = root => parseFloat(getComputedStyle(Array.from(root.querySelectorAll('span')).find(span => !span.childElementCount && span.textContent.trim())).fontSize)
-			const edit = el.parentElement.querySelector(':scope > [data-tool-row]')
-			return { native, rowFont: labelFont(el.querySelector(':scope > div > [data-tool-row]')), editFont: labelFont(edit), editGap: edit.getBoundingClientRect().top - el.getBoundingClientRect().bottom }
+			const titles = Array.from(content.querySelectorAll('[data-tool-row] [data-slot="tool-title"]'), title => parseFloat(getComputedStyle(title).fontSize))
+			const list = content.querySelector(':scope > [data-tool-group]')
+			const edit = content.querySelector(':scope > [data-tool-row]')
+			return { native, titles, editGap: edit.getBoundingClientRect().top - list.getBoundingClientRect().bottom }
 		})
-		check(Math.abs(sizes.rowFont / sizes.native - 10 / 11) < 0.01 && Math.abs(sizes.editFont - sizes.rowFont) < 0.01, `Tool calls must run one native step smaller, inside and outside lists, got ${JSON.stringify(sizes)}`)
+		check(sizes.titles.every(size => Math.abs(size / sizes.native - 10 / 11) < 0.01), `Tool calls must run one native step smaller, inside and outside lists, got ${JSON.stringify(sizes)}`)
 		check(Math.abs(sizes.editGap) < 0.5, `The edit after the list must touch it, got ${sizes.editGap}`)
-		report.checks.push('tool calls one native step smaller, adjacent tool blocks gapless')
-		const times = await page.locator('[data-slot="aui_assistant-message-content"]').first().evaluate(content => {
-			const stamp = content.querySelector(':scope > [data-slot="timeline-timestamp"]')
-			if (!stamp) return null
-			const prose = stamp.nextElementSibling
-			const range = document.createRange()
-			range.selectNodeContents(prose)
-			const line = Array.from(range.getClientRects()).find(rect => rect.width && rect.height < 40)
-			const at = stamp.getBoundingClientRect()
-			const footer = content.parentElement.querySelector(':scope > [data-slot="timeline-timestamp"]')
-			const summaryTime = content.querySelector('[data-tool-row] [data-slot="timeline-timestamp"]')
-			return { float: getComputedStyle(stamp).float, right: at.right, contentRight: content.getBoundingClientRect().right, level: Math.abs((at.top + at.bottom) / 2 - (line.top + line.bottom) / 2), footerHeight: footer?.getBoundingClientRect().height, callTimeRight: summaryTime?.getBoundingClientRect().right }
-		})
-		check(times !== null, 'The seed enables display.timestamps; rerun `npm run webapp -- seed` and reload')
-		check(times.float !== 'none' && Math.abs(times.right - times.contentRight) < 1 && times.level < 2, `Prose times must share the first line at its end, got ${JSON.stringify(times)}`)
-		check(times.footerHeight === 0, 'The message time must not take its own line')
-		check(Math.abs(times.callTimeRight - times.right) < 1, 'Prose and call times must share one end column')
-		report.checks.push('prose and message times share existing lines, in the tool rows’ end column')
+		report.checks.push('tool calls one native step smaller in lists and cards alike, adjacent tool blocks gapless')
 		report.treeScreenshot = await shot('integration-tool-tree')
+		await route('/ui-tweaks-example-batches')
+		await page.getByText('Invented history for the batch tree check', { exact: false }).waitFor()
+		await openWork()
+		await awaitMarks('first last first last - first last', 'Seeded batches of 2, 2 and 1 calls, a thought, then 2 must form one tree per batch')
+		report.checks.push('text-less batches drawn as one run split back into one tree per stored batch; a single call stays a plain row; a thought ends the run')
+		await page.locator('[data-hermes-tree="first"] > [data-hermes-tree-head] > button').nth(1).click()
+		await awaitMarks('first last first+folded last+folded - first last', 'The second box must fold only its own tree')
+		const folded = await page.evaluate(() => {
+			const head = document.querySelectorAll('[data-hermes-tree="first"]')[1]
+			const button = head.querySelector('[data-hermes-tree-head] > button')
+			return { height: head.getBoundingClientRect().height, label: button.textContent, expanded: button.getAttribute('aria-expanded'), next: head.nextElementSibling?.getClientRects().length, call: document.querySelector('[data-hermes-tree="first"]').getBoundingClientRect().height }
+		})
+		check(folded.label === '2 tool calls' && folded.expanded === 'false' && folded.next === 0 && Math.abs(folded.height - folded.call) < 0.5, `A folded tree must take one labelled line as tall as a call: ${JSON.stringify(folded)}`)
+		report.batchesScreenshot = await shot('integration-batch-trees')
+		await page.reload()
+		await ready()
+		await route('/ui-tweaks-example-batches')
+		await page.getByText('Invented history for the batch tree check', { exact: false }).waitFor()
+		await openWork()
+		await awaitMarks('first last first+folded last+folded - first last', 'A folded tree must stay folded after a real app reload')
+		await page.locator('[data-hermes-tree-folded] > [data-hermes-tree-head] > button').click()
+		await awaitMarks('first last first last - first last', 'The plus box must reopen the tree')
+		report.checks.push('a tree folds into one labelled line behind a plus box, stays folded across a real reload and reopens')
 		await route('/ui-tweaks-example-first-blocks')
 		await page.getByText('Invented text after the math.').waitFor()
 		await page.locator('[data-slot="aui_assistant-message-content"] iframe').first().waitFor()
@@ -191,22 +207,24 @@ async function smoke(page, context, shot) {
 		report.checks.push('code cards, tables, previews and display math that open a text block keep the full width')
 		report.firstBlocksScreenshot = await shot('integration-first-blocks')
 		await route('/ui-tweaks-example-tools')
+		await page.getByText('Invented history for testing only.', { exact: false }).waitFor()
+		await openWork()
 		await editToggle().click()
 		await page.locator('[data-tool-row] [data-slot="file-diff-panel"]').waitFor()
 		check((await page.locator('[data-tool-row] [data-slot="file-diff-panel"]').innerText()).includes('After the invented edit.'), 'Native diff contents must reopen')
-		await groupToggle().click()
-		await expanded(groupToggle(), false)
 		await page.reload()
 		await ready()
 		await route('/ui-tweaks-example-tools')
-		await expanded(groupToggle(), false)
+		await page.getByText('Invented history for testing only.', { exact: false }).waitFor()
+		await openWork()
 		await expanded(editToggle(), true)
-		report.checks.push('manual group/diff choices survive a real app reload')
+		report.checks.push('a manual diff choice survives a real app reload')
 		report.toolsScreenshot = await shot('integration-tools')
 
 		const details = async () => {
 			await route('/ui-tweaks-example-long-output')
 			await page.getByText('Invented history for the tool detail height check', { exact: false }).waitFor()
+			await openWork()
 			for (const name of ['seq 80', 'long.ts']) {
 				const toggle = page.locator('[data-tool-row]').filter({ hasText: name }).locator('button[aria-expanded]').first()
 				if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
@@ -247,19 +265,25 @@ async function smoke(page, context, shot) {
 			})
 		}
 		report.codeBlock = await codeBlock()
-		check(Math.abs(report.codeBlock.height - report.codeBlock.cap) < 1 && report.codeBlock.scrolls && !report.codeBlock.fade, `An expanded long code block must fill the raised cap, still scroll and drop its fade: ${JSON.stringify(report.codeBlock)}`)
-		report.codeBlockScreenshot = await shot('integration-code-block')
-		await route('/settings?tab=plugins&plugin=hermes-wide-previews%3Asettings')
-		const codeSwitch = page.getByRole('switch', { name: 'Code blocks: taller when expanded', exact: true })
-		await codeSwitch.waitFor()
-		check(await codeSwitch.getAttribute('aria-checked') === 'true', 'Taller code blocks must be on by default')
-		await codeSwitch.click()
-		report.nativeCodeBlock = await codeBlock()
-		check(Math.abs(report.nativeCodeBlock.height - report.nativeCodeBlock.native) < 1 && report.nativeCodeBlock.fade, `Switching off must restore the native expanded cap and fade: ${JSON.stringify(report.nativeCodeBlock)}`)
-		await route('/settings?tab=plugins&plugin=hermes-wide-previews%3Asettings')
-		await codeSwitch.click()
-		check(await codeSwitch.getAttribute('aria-checked') === 'true', 'Taller code blocks must switch back on')
-		report.checks.push('an expanded native code block uses the raised cap without its fade, and its switch restores the native cap live')
+		const nativeUncapped = await page.locator('.aui-md [data-slot="code-card"] .max-h-none').count() > 0
+		if (nativeUncapped) {
+			check(!report.codeBlock.scrolls && !report.codeBlock.fade, `A natively uncapped expanded code block must show everything without a fade: ${JSON.stringify(report.codeBlock)}`)
+			report.findings = [...report.findings || [], 'Hermes expands code blocks to their natural height natively (max-h-none), so the taller-code-block switch has nothing left to raise']
+		} else {
+			check(Math.abs(report.codeBlock.height - report.codeBlock.cap) < 1 && report.codeBlock.scrolls && !report.codeBlock.fade, `An expanded long code block must fill the raised cap, still scroll and drop its fade: ${JSON.stringify(report.codeBlock)}`)
+			report.codeBlockScreenshot = await shot('integration-code-block')
+			await route('/settings?tab=plugins&plugin=hermes-wide-previews%3Asettings')
+			const codeSwitch = page.getByRole('switch', { name: 'Code blocks: taller when expanded', exact: true })
+			await codeSwitch.waitFor()
+			check(await codeSwitch.getAttribute('aria-checked') === 'true', 'Taller code blocks must be on by default')
+			await codeSwitch.click()
+			report.nativeCodeBlock = await codeBlock()
+			check(Math.abs(report.nativeCodeBlock.height - report.nativeCodeBlock.native) < 1 && report.nativeCodeBlock.fade, `Switching off must restore the native expanded cap and fade: ${JSON.stringify(report.nativeCodeBlock)}`)
+			await route('/settings?tab=plugins&plugin=hermes-wide-previews%3Asettings')
+			await codeSwitch.click()
+			check(await codeSwitch.getAttribute('aria-checked') === 'true', 'Taller code blocks must switch back on')
+			report.checks.push('an expanded native code block uses the raised cap without its fade, and its switch restores the native cap live')
+		}
 		await route('/ui-tweaks-example-tools')
 		await page.getByText('Invented history for testing only.', { exact: false }).waitFor()
 
@@ -332,14 +356,18 @@ async function smoke(page, context, shot) {
 		check(await timestampRow.getByText('Always on', { exact: true }).count() === 1, 'Timestamp placement must be visible as an always-on feature')
 		check(await timestampRow.locator('button, input, [role="switch"]').count() === 0, 'The always-on feature must not have a toggle, including a disabled one')
 		report.checks.push('categorized settings and a native always-on row without a switch')
-		const treeSwitch = page.getByRole('switch', { name: 'Lists: tree toggle instead of summary line', exact: true })
+		const timestamps = page.locator('[data-hermes-timestamps-status]')
+		await page.waitForFunction(() => document.querySelector('[data-hermes-timestamps-status]')?.dataset.hermesTimestampsStatus !== 'checking')
+		check(await timestamps.getAttribute('data-hermes-timestamps-status') === 'on' && await page.getByRole('button', { name: /Copy command|Prompt the agent/ }).count() === 0, 'The seed enables display.timestamps, so the status row must read on without actions')
+		report.checks.push('the timestamps status row reads the profile’s display.timestamps through the gateway')
+		const treeSwitch = page.getByRole('switch', { name: 'Lists: foldable trees', exact: true })
 		const treeStyled = () => page.evaluate(() => Boolean(document.querySelector('style[data-hermes-tree-toggle]')?.textContent))
 		check(await treeSwitch.getAttribute('aria-checked') === 'true' && await treeStyled(), 'The tree toggle must be on by default')
 		await treeSwitch.click()
-		check(await treeSwitch.getAttribute('aria-checked') === 'false' && !await treeStyled(), 'Switching the tree toggle off must restore native summaries without a reload')
+		check(await treeSwitch.getAttribute('aria-checked') === 'false' && !await treeStyled(), 'Switching trees off must restore native rows without a reload')
 		await treeSwitch.click()
 		check(await treeStyled(), 'Switching it back on must apply it again')
-		report.checks.push('tree-toggle switch applies live in both directions')
+		report.checks.push('tree switch applies live in both directions')
 		check(await expandSwitch.getAttribute('aria-checked') === 'true', 'Native settings must show expand enabled')
 		await expandSwitch.click()
 		check(await expandSwitch.getAttribute('aria-checked') === 'false', 'Native switch must turn off')
