@@ -185,8 +185,8 @@ test('the switch turns the default off and on live, without undoing a manual fol
 		await expectOpen(page, 'folded', false)
 		await page.evaluate(() => window.mountPluginSettings())
 		const settings = page.locator('#plugin-settings')
-		// First in its group: the fold heads a turn, above the lists and calls it holds.
-		assert.equal(await settings.getByRole('region', { name: 'Tool calls', exact: true }).getByRole('switch').first().getAttribute('aria-label'), label)
+		// Last in Conversation: the fold closes a turn's conversation, just above the Tool calls group whose calls it opens onto.
+		assert.equal(await settings.getByRole('region', { name: 'Conversation', exact: true }).getByRole('switch').last().getAttribute('aria-label'), label)
 		await page.getByRole('switch', { name: label }).click()
 		await page.evaluate(() => { window.turns.push({ id: 'off' }); window.render() })
 		await settle(page)

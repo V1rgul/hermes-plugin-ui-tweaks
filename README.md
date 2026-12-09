@@ -6,9 +6,16 @@ A small plugin for Hermes Desktop presentation preferences.
 
 Open **Settings → Plugins → Hermes UI Tweaks**. All switches are enabled by default.
 
+### Conversation
+
+- **Long messages: taller edit box** — Sent prompts stay folded. Clicking one opens an edit box that shows up to three times more lines before scrolling, within the window height.
+- **Duplicated messages: resync automatically** — When a finished turn shows repeated blocks, rebuild the chat from the server. The broom next to the model picker does the same on demand and turns orange on duplicates.
+- **Timestamps: share existing lines** — With Hermes timestamps on, a text block’s time sits at the end of its first line and the message’s time in its action row, instead of each taking a line. A code block, table, preview or display math that opens a text block keeps the full width, with its time on the line above. **Always on.**
+- **Previews and cards: full width** — HTML previews, audio players, approval and subagent cards, artifact cards and MCP launch commands use the full message width, so seek bars are finer and long titles, goals and commands are cut or wrapped less. Preview content and state are unchanged. Images and videos keep their caps: they keep their ratio, so width would cost height. **On by default.**
+- **Finished turns: expand “Worked for” by default** — A finished turn keeps its thoughts, narration and tool calls in view instead of folding them under one “Worked for 1m 3s” line above the answer. A turn you fold stays folded for as long as Desktop remembers that fold.
+
 ### Tool calls
 
-- **Finished turns: expand “Worked for” by default** — A finished turn keeps its thoughts, narration and tool calls in view instead of folding them under one “Worked for 1m 3s” line above the answer. A turn you fold stays folded for as long as Desktop remembers that fold.
 - **Lists: foldable trees** — Calls in a row hang from a tree with a minus box that folds them into one “N tool calls” line, behind a plus box. With Hermes timestamps on, a finished turn gets one tree per batch of calls the model sent together, and a call sent alone stays a plain row; while a turn runs, all adjacent calls share one tree. Fold choices are kept across reloads.
 - **Hermes timestamps** (status) — Trees need Hermes timestamps to split batches, and Desktop has no settings row for them. Green when they are on, orange when they are off, in which case trees only group adjacent calls. Next to **Turn them on**, the command to run on the Hermes host, `hermes config set display.timestamps true` (it sets `display.timestamps` in that profile’s `config.yaml`), sits in a read-only field you can select from, with a clipboard button inside it that copies it. **Prompt the agent to run it** takes you back to your chat with a one-line prompt asking the agent to run it, for you to read and send. Desktop applies the change when you open a new chat.
 - **Lists: expand by default** — Trees start unfolded, without opening every call’s input/output details.
@@ -21,13 +28,6 @@ Open **Settings → Plugins → Hermes UI Tweaks**. All switches are enabled by 
 - **Status stack: fold by default** — Start the branch and activity drawer folded when no prompt is queued. Queue expansion is controlled separately below.
 - **Queued prompts: expand list by default** — Open the queue list when prompts are added or updated, revealing its drawer if necessary. Background-task and subagent results waiting in the queue do not open it. Works independently of status-stack folding.
 - **Queued prompts: expand long text by default** — Use each queued prompt’s native expanded text view, without opening a closed queue list.
-
-### Conversation
-
-- **Long messages: taller edit box** — Sent prompts stay folded. Clicking one opens an edit box that shows up to three times more lines before scrolling, within the window height.
-- **Duplicated messages: resync automatically** — When a finished turn shows repeated blocks, rebuild the chat from the server. The broom next to the model picker does the same on demand and turns orange on duplicates.
-- **Timestamps: share existing lines** — With Hermes timestamps on, a text block’s time sits at the end of its first line and the message’s time in its action row, instead of each taking a line. A code block, table, preview or display math that opens a text block keeps the full width, with its time on the line above. **Always on.**
-- **Previews and cards: full width** — HTML previews, audio players, approval and subagent cards, artifact cards and MCP launch commands use the full message width, so seek bars are finer and long titles, goals and commands are cut or wrapped less. Preview content and state are unchanged. Images and videos keep their caps: they keep their ratio, so width would cost height. **On by default.**
 
 ## Installation or update
 

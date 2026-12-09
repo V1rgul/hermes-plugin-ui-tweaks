@@ -172,15 +172,44 @@ function SettingsPage({ getPreferences, updatePreference }) {
 	const change = key => on => setPreferences(updatePreference(key, on))
 	return jsxs('div', {
 		children: [
+			// Groups run top-down like the chat: the conversation, then the calls a turn's work holds, then the composer below it. The “Worked for” line closes the conversation group, just above the calls it opens onto.
 			jsxs(SettingsGroup, {
-				title: 'Tool calls',
+				title: 'Conversation',
 				children: [
+					jsx(ToggleRow, {
+						label: 'Long messages: taller edit box',
+						description: 'Sent prompts stay folded. Clicking one opens an edit box that shows up to three times more lines before scrolling, within the window height.',
+						checked: preferences.tallerPromptEditor,
+						onChange: change('tallerPromptEditor')
+					}),
+					jsx(ToggleRow, {
+						label: 'Duplicated messages: resync automatically',
+						description: 'When a finished turn shows repeated blocks, rebuild the chat from the server. The broom next to the model picker does the same on demand and turns orange on duplicates.',
+						checked: preferences.autoResync,
+						onChange: change('autoResync')
+					}),
+					jsx(ListRow, {
+						title: 'Timestamps: share existing lines',
+						description: 'With Hermes timestamps on, a text block’s time sits at the end of its first line and the message’s time in its action row, instead of each taking a line.',
+						action: jsx('span', { className: 'text-sm text-(--ui-text-secondary)', children: 'Always on' })
+					}),
+					jsx(ToggleRow, {
+						label: 'Previews and cards: full width',
+						description: 'HTML previews, audio players, approval and subagent cards, artifact cards and MCP launch commands use the full message width. Preview content and state are unchanged.',
+						checked: preferences.fullWidth,
+						onChange: change('fullWidth')
+					}),
 					jsx(ToggleRow, {
 						label: 'Finished turns: expand “Worked for” by default',
 						description: 'A finished turn keeps its thoughts and tool calls in view instead of folding them under one “Worked for” line. A turn you fold stays folded.',
 						checked: preferences.expandWorkedFor,
 						onChange: change('expandWorkedFor')
-					}),
+					})
+				]
+			}),
+			jsxs(SettingsGroup, {
+				title: 'Tool calls',
+				children: [
 					jsx(ToggleRow, {
 						label: 'Lists: foldable trees',
 						description: 'Calls in a row hang from a tree with a minus box that folds them into one line. With Hermes timestamps on, a finished turn gets one tree per batch of calls the model sent together; while a turn runs, all adjacent calls share one.',
@@ -233,34 +262,6 @@ function SettingsPage({ getPreferences, updatePreference }) {
 						description: 'Use each queued prompt’s native expanded text view, without opening a closed queue list.',
 						checked: preferences.expandQueuedPromptText,
 						onChange: change('expandQueuedPromptText')
-					})
-				]
-			}),
-			jsxs(SettingsGroup, {
-				title: 'Conversation',
-				children: [
-					jsx(ToggleRow, {
-						label: 'Long messages: taller edit box',
-						description: 'Sent prompts stay folded. Clicking one opens an edit box that shows up to three times more lines before scrolling, within the window height.',
-						checked: preferences.tallerPromptEditor,
-						onChange: change('tallerPromptEditor')
-					}),
-					jsx(ToggleRow, {
-						label: 'Duplicated messages: resync automatically',
-						description: 'When a finished turn shows repeated blocks, rebuild the chat from the server. The broom next to the model picker does the same on demand and turns orange on duplicates.',
-						checked: preferences.autoResync,
-						onChange: change('autoResync')
-					}),
-					jsx(ListRow, {
-						title: 'Timestamps: share existing lines',
-						description: 'With Hermes timestamps on, a text block’s time sits at the end of its first line and the message’s time in its action row, instead of each taking a line.',
-						action: jsx('span', { className: 'text-sm text-(--ui-text-secondary)', children: 'Always on' })
-					}),
-					jsx(ToggleRow, {
-						label: 'Previews and cards: full width',
-						description: 'HTML previews, audio players, approval and subagent cards, artifact cards and MCP launch commands use the full message width. Preview content and state are unchanged.',
-						checked: preferences.fullWidth,
-						onChange: change('fullWidth')
 					})
 				]
 			}),
@@ -1732,7 +1733,7 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, foldable tool-call trees split by batch, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.13.0',
+	version: '0.13.1',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences

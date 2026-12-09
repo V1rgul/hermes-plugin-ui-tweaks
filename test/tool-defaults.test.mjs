@@ -302,6 +302,8 @@ test('settings group controls and show always-on features without a switch', asy
 		await activate(page)
 		await showSettings(page)
 		const settings = page.locator('#plugin-settings')
+		// Top-down, like the chat: conversation, the calls a turn holds, then the composer.
+		assert.deepEqual(await settings.getByRole('heading', { level: 3 }).allTextContents(), ['Conversation', 'Tool calls', 'Composer'])
 		assert.equal(await settings.getByRole('region', { name: 'Tool calls', exact: true }).getByRole('switch', { name: expandLabel, exact: true }).count(), 1)
 		assert.equal(await settings.getByRole('region', { name: 'Composer', exact: true }).getByRole('switch', { name: 'Status stack: fold by default', exact: true }).count(), 1)
 		const conversation = settings.getByRole('region', { name: 'Conversation', exact: true })
