@@ -8,6 +8,7 @@ Open **Settings → Plugins → Hermes UI Tweaks**. All switches are enabled by 
 
 ### Tool calls
 
+- **Finished turns: expand “Worked for” by default** — A finished turn keeps its thoughts, narration and tool calls in view instead of folding them under one “Worked for 1m 3s” line above the answer. A turn you fold stays folded for as long as Desktop remembers that fold.
 - **Lists: foldable trees** — Calls in a row hang from a tree with a minus box that folds them into one “N tool calls” line, behind a plus box. With Hermes timestamps on, a finished turn gets one tree per batch of calls the model sent together, and a call sent alone stays a plain row; while a turn runs, all adjacent calls share one tree. Fold choices are kept across reloads.
 - **Hermes timestamps** (status) — Trees need Hermes timestamps to split batches, and Desktop has no settings row for them. Green when they are on, orange when they are off, in which case trees only group adjacent calls. Next to **Turn them on**, the command to run on the Hermes host, `hermes config set display.timestamps true` (it sets `display.timestamps` in that profile’s `config.yaml`), sits in a read-only field you can select from, with a clipboard button inside it that copies it. **Prompt the agent to run it** takes you back to your chat with a one-line prompt asking the agent to run it, for you to read and send. Desktop applies the change when you open a new chat.
 - **Lists: expand by default** — Trees start unfolded, without opening every call’s input/output details.

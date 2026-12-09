@@ -310,7 +310,7 @@ test('settings group controls and show always-on features without a switch', asy
 		assert.equal(await timestampRow.locator('button, input, [role="switch"]').count(), 0)
 		assert.equal(await conversation.getByRole('switch', { name: 'Previews and cards: full width', exact: true }).count(), 1)
 		assert.equal(await conversation.getByRole('switch', { name: 'Duplicated messages: resync automatically', exact: true }).count(), 1)
-		assert.equal(await settings.getByRole('switch').count(), 10)
+		assert.equal(await settings.getByRole('switch').count(), 11)
 	} finally { await page.close() }
 })
 
@@ -488,7 +488,7 @@ test('a mutation delivery searches a newly mounted run once, and its defaults st
 test('with both tool defaults off, nothing is searched, and re-enabling applies them without overriding manual choices', async () => {
 	const page = await fixture([{ id: 'run', rows: [{ id: 'run-read' }, { id: 'run-search' }] }, { id: 'edits', rows: [{ id: 'edits-read' }, edit] }])
 	try {
-		await page.evaluate(key => localStorage.setItem(key, JSON.stringify({ expandToolCalls: false, foldFileEdits: false, treeToggle: false })), preferenceStorageKey)
+		await page.evaluate(key => localStorage.setItem(key, JSON.stringify({ expandWorkedFor: false, expandToolCalls: false, foldFileEdits: false, treeToggle: false })), preferenceStorageKey)
 		await page.evaluate(countSearches)
 		await activate(page)
 		// While off: a list opened then closed again, and an edit's diff closed then reopened.

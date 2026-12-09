@@ -6,7 +6,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 /** Customize chat presentation without changing preview documents or stored messages. */
 const ID = 'hermes-wide-previews'
 const NAME = 'Hermes UI Tweaks'
-const defaultPreferences = { expandToolCalls: true, treeToggle: true, foldFileEdits: true, tallerToolDetails: true, foldStatusStack: true, expandQueuedPrompts: true, expandQueuedPromptText: true, tallerPromptEditor: true, autoResync: true, fullWidth: true }
+const defaultPreferences = { expandWorkedFor: true, expandToolCalls: true, treeToggle: true, foldFileEdits: true, tallerToolDetails: true, foldStatusStack: true, expandQueuedPrompts: true, expandQueuedPromptText: true, tallerPromptEditor: true, autoResync: true, fullWidth: true }
 
 function readPreferences(storage) {
 	const saved = storage.get('preferences', {})
@@ -175,6 +175,12 @@ function SettingsPage({ getPreferences, updatePreference }) {
 			jsxs(SettingsGroup, {
 				title: 'Tool calls',
 				children: [
+					jsx(ToggleRow, {
+						label: 'Finished turns: expand “Worked for” by default',
+						description: 'A finished turn keeps its thoughts and tool calls in view instead of folding them under one “Worked for” line. A turn you fold stays folded.',
+						checked: preferences.expandWorkedFor,
+						onChange: change('expandWorkedFor')
+					}),
 					jsx(ToggleRow, {
 						label: 'Lists: foldable trees',
 						description: 'Calls in a row hang from a tree with a minus box that folds them into one line. With Hermes timestamps on, a finished turn gets one tree per batch of calls the model sent together; while a turn runs, all adjacent calls share one.',
@@ -878,6 +884,9 @@ export function installWidePreviews(doc = document, getPreferences = () => defau
 // Reading before/after lets a remounted row keep an explicit choice instead of mistaking it for a default.
 const disclosureStorageKey = 'hermes.desktop.toolDisclosure.v1'
 const ownerSelector = '[data-tool-group], [data-tool-row]'
+// Hermes 1.0 folds a finished turn's thoughts, narration and calls under one "Worked for" line above its answer. The line sits in the turn's response group, outside any message content, and its open state is a persisted `turn-work:` disclosure in the same store, so the same before/after reads tell a choice from a default.
+const workSummary = '[data-slot="aui_turn-work-summary"]'
+const defaultOwner = `${ownerSelector}, ${workSummary}`
 
 // Native clicks persist synchronously, so every before/after boundary still reads storage afresh. Only parsing is skipped while the exact raw text is unchanged; the shared snapshot is frozen.
 function storageReader(win, key, fallback, normalize) {
@@ -903,7 +912,13 @@ function outermost(roots) {
 	})
 }
 
+// A tool control belongs to a message's content; the "Worked for" line heads a response group instead.
+function inChat(owner) {
+	return Boolean(owner.closest(scope)) || owner.matches(workSummary)
+}
+
 function toggleFor(owner) {
+	if (owner.matches(workSummary)) return owner.querySelector('[data-slot="disclosure-row-toggle"][aria-expanded]')
 	return owner.querySelector(owner.matches('[data-tool-group]')
 		? ':scope > [data-tool-summary] button[aria-expanded]'
 		: ':scope > div:first-child button[aria-expanded]')
@@ -925,6 +940,7 @@ export function installToolDefaults(doc = document, getPreferences = () => defau
 	}
 
 	function restoreChoices() {
+		let clicked = false
 		for (const [owner, restore] of restores) {
 			const button = toggleFor(owner)
 			if (!owner.isConnected || !button) {
@@ -932,8 +948,10 @@ export function installToolDefaults(doc = document, getPreferences = () => defau
 			} else if (button.getAttribute('aria-expanded') !== String(restore.open)) {
 				restores.delete(owner)
 				click(button)
+				clicked = true
 			}
 		}
+		return clicked
 	}
 
 	function scheduleRestore() {
@@ -959,25 +977,28 @@ export function installToolDefaults(doc = document, getPreferences = () => defau
 	}
 
 	function applyDefaults(owner) {
-		if (initialized.has(owner) || !owner.isConnected || !owner.closest(scope) || owner.closest('[inert], [aria-hidden="true"]')) return
+		if (initialized.has(owner) || !owner.isConnected) return
+		const { expandWorkedFor, expandToolCalls, foldFileEdits } = getPreferences()
+		const summary = owner.matches(workSummary)
+		const group = !summary && owner.matches('[data-tool-group]')
+		// Mutations queue every owner while any default is on; one whose default is off, or an ordinary row, costs no lookup.
+		if (!(summary ? expandWorkedFor : group ? expandToolCalls : foldFileEdits && owner.matches('[data-file-edit]'))) return
+		if (!inChat(owner) || owner.closest('[inert], [aria-hidden="true"]')) return
 		const button = toggleFor(owner)
 		if (!button || button.disabled) return
-		if (owner.matches('[data-tool-group]')) {
-			if (getPreferences().expandToolCalls) setDefault(owner, button, true)
-		} else if (getPreferences().foldFileEdits && owner.matches('[data-file-edit]') && owner.querySelector('[data-slot="file-diff-panel"]')) {
-			// The edit marker exists only while open; wait for an actual diff so errors stay readable.
-			setDefault(owner, button, false)
-		}
+		if (summary || group) setDefault(owner, button, true)
+		// The edit marker exists only while open; wait for an actual diff so errors stay readable.
+		else if (owner.querySelector('[data-slot="file-diff-panel"]')) setDefault(owner, button, false)
 	}
 
-	// Only enabled defaults are searched for; with both off nothing is, while manual clicks are still tracked below.
+	// Only enabled defaults are searched for; with all off nothing is, while manual clicks are still tracked below.
 	function ownerQuery() {
-		const { expandToolCalls, foldFileEdits } = getPreferences()
-		return [expandToolCalls && `${scope} [data-tool-group]`, foldFileEdits && `${scope} [data-tool-row]`].filter(Boolean).join(', ')
+		const { expandWorkedFor, expandToolCalls, foldFileEdits } = getPreferences()
+		return [expandWorkedFor && workSummary, expandToolCalls && `${scope} [data-tool-group]`, foldFileEdits && `${scope} [data-tool-row]`].filter(Boolean).join(', ')
 	}
 
 	function queueOwner(node) {
-		const owner = node.nodeType === 1 ? node.closest(ownerSelector) : null
+		const owner = node.nodeType === 1 ? node.closest(defaultOwner) : null
 		if (owner) candidates.add(owner)
 	}
 
@@ -989,7 +1010,8 @@ export function installToolDefaults(doc = document, getPreferences = () => defau
 
 	function flush() {
 		if (disposed) return
-		restoreChoices()
+		// A restore re-folds what a default just opened, such as a turn the user folded: the rows it mounted are about to unmount, so they wait for the delivery that commits the fold instead of getting defaults (and restores lost with them).
+		if (restoreChoices()) return
 		for (const owner of candidates) applyDefaults(owner)
 		candidates.clear()
 	}
@@ -997,8 +1019,8 @@ export function installToolDefaults(doc = document, getPreferences = () => defau
 	function onClick(event) {
 		if (applying) return
 		const button = event.target?.closest?.('button[aria-expanded]')
-		const owner = button?.closest(ownerSelector)
-		if (!owner?.closest(scope) || button !== toggleFor(owner)) return
+		const owner = button?.closest(defaultOwner)
+		if (!owner || !inChat(owner) || button !== toggleFor(owner)) return
 		// Capture runs before React changes the DOM, including keyboard-activated button clicks.
 		initialized.add(owner)
 		restores.delete(owner)
@@ -1709,8 +1731,8 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 export default {
 	id: ID,
 	name: NAME,
-	description: 'Full-width previews, foldable tool-call trees split by batch, tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.12.0',
+	description: 'Full-width previews, foldable tool-call trees split by batch, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
+	version: '0.13.0',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences

@@ -28,8 +28,8 @@ async function smoke(page, context, shot) {
 		if (await later.isVisible()) await later.click()
 		const decline = page.getByRole('button', { name: 'No thanks', exact: true })
 		if (await decline.isVisible()) await decline.click()
-		// Hermes 1.0 introduces its redesigned shell once per profile.
-		const newLook = page.getByRole('button', { name: "Let's get to work", exact: true })
+		// Hermes 1.0 introduces its redesigned shell once per profile. Its button has a typographic apostrophe.
+		const newLook = page.getByRole('button', { name: /^Let[’']s get to work$/ })
 		if (await newLook.isVisible()) await newLook.click()
 	}
 	const route = async hash => {
@@ -98,7 +98,7 @@ async function smoke(page, context, shot) {
 	}
 	try {
 		await page.evaluate(({ preferencesKey, disclosuresKey, hideDiffsKey, decisionsKey, drawersKey, opensKey, queueKey }) => {
-			localStorage.setItem(preferencesKey, JSON.stringify({ expandToolCalls: true, foldFileEdits: true, foldStatusStack: true, expandQueuedPrompts: true, expandQueuedPromptText: true, tallerPromptEditor: true }))
+			localStorage.setItem(preferencesKey, JSON.stringify({ expandWorkedFor: false, expandToolCalls: true, foldFileEdits: true, foldStatusStack: true, expandQueuedPrompts: true, expandQueuedPromptText: true, tallerPromptEditor: true }))
 			localStorage.removeItem(disclosuresKey)
 			localStorage.removeItem(drawersKey)
 			localStorage.removeItem(opensKey)
@@ -109,9 +109,24 @@ async function smoke(page, context, shot) {
 		}, { preferencesKey, disclosuresKey, hideDiffsKey, decisionsKey, drawersKey, opensKey, queueKey })
 		await page.reload()
 		await ready()
+		// Starts with the "Worked for" default off and no stored fold choice: the turn rests folded as in native Desktop.
 		await route('/ui-tweaks-example-tools')
 		await page.getByText('Invented history for testing only.', { exact: false }).waitFor()
-		await openWork()
+		await workToggle().waitFor()
+		await page.waitForTimeout(500)
+		check(await workToggle().getAttribute('aria-expanded') === 'false' && await page.locator('[data-tool-row]').count() === 0, 'With its switch off, a finished turn must stay folded under “Worked for”')
+		await route('/settings?tab=plugins&plugin=hermes-wide-previews%3Asettings')
+		const workedForSwitch = page.getByRole('switch', { name: 'Finished turns: expand “Worked for” by default', exact: true })
+		await workedForSwitch.waitFor()
+		check(await workedForSwitch.getAttribute('aria-checked') === 'false', 'The “Worked for” switch must read the stored off state')
+		await workedForSwitch.click()
+		check(await workedForSwitch.getAttribute('aria-checked') === 'true', 'The “Worked for” switch must turn on')
+		await route('/ui-tweaks-example-tools')
+		await page.getByText('Invented history for testing only.', { exact: false }).waitFor()
+		// No click from the test: the plugin opens it.
+		await expanded(workToggle(), true)
+		await page.locator('[data-tool-row]').first().waitFor()
+		report.checks.push('“Worked for” stays natively folded with its switch off; switched on live, a finished turn opens by itself and its calls mount')
 		await expanded(editToggle(), false)
 		check(await page.locator('[data-tool-row]').count() >= 3, 'Real tool rows must render the read/search list and the separate edit')
 		await awaitMarks('first middle last', 'One stored batch across the list and the separate edit card must form one tree')
@@ -220,6 +235,19 @@ async function smoke(page, context, shot) {
 		await expanded(editToggle(), true)
 		report.checks.push('a manual diff choice survives a real app reload')
 		report.toolsScreenshot = await shot('integration-tools')
+		await workToggle().click()
+		await expanded(workToggle(), false)
+		await page.reload()
+		await ready()
+		await route('/ui-tweaks-example-tools')
+		await page.getByText('Invented history for testing only.', { exact: false }).waitFor()
+		await workToggle().waitFor()
+		// The plugin opens a remounted fold and restores the stored choice on the next frame; give it a few.
+		await page.waitForTimeout(500)
+		check(await workToggle().getAttribute('aria-expanded') === 'false' && await page.locator('[data-tool-row]').count() === 0, 'A “Worked for” folded by hand must stay folded after a real app reload')
+		await openWork()
+		await expanded(editToggle(), true)
+		report.checks.push('a “Worked for” folded by hand stays folded across a real app reload, and the diff opened inside it stays open')
 
 		const details = async () => {
 			await route('/ui-tweaks-example-long-output')
