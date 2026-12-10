@@ -181,7 +181,6 @@ function TimestampsStatus() {
 		children: jsx(ListRow, {
 			wide: true,
 			title: jsx('span', { 'data-hermes-timestamps-status': state, style: { color: status[0] }, children: status[1] }),
-			description: state === 'on' ? 'Set by display.timestamps in this Hermes profile’s config.yaml, or by /timestamps in this window.' : null,
 			below: persistent
 				? jsxs('div', { style: { marginTop: '0.5rem' }, children: [
 					jsxs('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.5rem' }, children: [
