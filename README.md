@@ -4,7 +4,7 @@ A small plugin for Hermes Desktop presentation preferences.
 
 ## Settings
 
-Open **Settings → Plugins → Hermes UI Tweaks**. All switches are enabled by default.
+Open **Settings → Plugins → Hermes UI Tweaks**. All switches are enabled by default. Each group is a box under an icon heading: Desktop's own settings card in the redesigned shell, a bordered box in the classic one, with each switch beside its full-width description.
 
 ### Conversation
 

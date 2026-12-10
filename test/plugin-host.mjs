@@ -57,7 +57,7 @@ export async function activatePlugin(page, source, { disposeImmediately = false,
 		}
 		const modules = {
 			// `host` is a fixture only when a test defines window.pluginHost; otherwise it has no state atoms, as on older hosts.
-			'@hermes/plugin-sdk': moduleUrl("export const ToggleRow = window.pluginReact.ToggleRow; export const ListRow = window.pluginReact.ListRow; export const icons = window.pluginReact.icons; export const host = window.pluginHost || { state: {} }; export const COMPOSER_AREAS = { actions: 'composer.actions' }; export const GHOST_ICON_BTN = 'ghost-icon-btn'"),
+			'@hermes/plugin-sdk': moduleUrl("export const ToggleRow = window.pluginReact.ToggleRow; export const ListRow = window.pluginReact.ListRow; export const icons = window.pluginReact.icons; export const usePortalShell = () => window.pluginPortalShell === true; export const host = window.pluginHost || { state: {} }; export const COMPOSER_AREAS = { actions: 'composer.actions' }; export const GHOST_ICON_BTN = 'ghost-icon-btn'"),
 			'react': moduleUrl('export const { useEffect, useRef, useState } = window.pluginReact'),
 			'react/jsx-runtime': moduleUrl('export const jsx = window.pluginReact.jsx; export const jsxs = window.pluginReact.jsxs')
 		}

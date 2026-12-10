@@ -19,20 +19,41 @@ function shellIcon(name, codicon, props = {}) {
 	return sdk.Codicon ? jsx(sdk.Codicon, { name: codicon, 'aria-hidden': true, ...props }) : null
 }
 
-// Desktop's own section heading (`SectionHeading` in its settings primitives): a muted 16px icon before the title.
-function SettingsGroup({ title, icon, children }) {
+// Desktop draws its grouped-row cards only in the redesign (`SettingsGroup`/`PageCard`, not in the SDK): there the plugin uses their classes, which also shrink the control column to the switch. Classic gets the same icon heading as Desktop's own `SectionHeading` and a bordered card whose rows get the same columns.
+const usePortalShell = () => typeof sdk.usePortalShell === 'function' ? sdk.usePortalShell() : false
+
+function SettingsGroup({ title, icon, portal, children }) {
+	const heading = [shellIcon(...icon, { className: 'size-4 shrink-0 text-muted-foreground' }), jsx('span', { children: title })]
+	if (portal) {
+		return jsxs('section', {
+			'aria-label': title,
+			className: 'portal-section global-settings-section',
+			'data-slot': 'portal-section',
+			children: [
+				jsx('div', { className: 'portal-section-head global-settings-section-head', 'data-slot': 'portal-section-head', children: jsxs('h3', { className: 'flex items-center gap-2', children: heading }) }),
+				jsx('div', { className: 'portal-card global-settings-card', 'data-slot': 'portal-card', children })
+			]
+		})
+	}
 	return jsxs('section', {
 		'aria-label': title,
 		className: 'mb-6',
 		children: [
-			jsxs('h3', { className: 'mb-2.5 flex items-center gap-2 pt-2 text-[length:var(--conversation-text-font-size)] font-medium', children: [
-				shellIcon(...icon, { className: 'size-4 shrink-0 text-muted-foreground' }),
-				jsx('span', { children: title })
-			] }),
-			children
+			jsxs('h3', { className: 'mb-2.5 flex items-center gap-2 pt-2 text-[length:var(--conversation-text-font-size)] font-medium', children: heading }),
+			jsx('div', { 'data-hermes-settings-card': '', className: 'rounded-lg border border-border/60 px-3', children })
 		]
 	})
 }
+
+// Classic card rows are divided in the card's own border colour, and the control column fits the switch, as in the redesign's card. The timestamps row continues the switch above it, so no divider separates them.
+const settingsCardCss = `
+[data-hermes-settings-card] > * + * { border-top: 1px solid; border-top-color: inherit }
+@container (min-width: 32rem) {
+	[data-hermes-settings-card] [data-slot="settings-row"]:not([data-wide]) > div { grid-template-columns: minmax(0, 1fr) auto; align-items: center }
+	[data-hermes-settings-card] [data-slot="settings-row"]:not([data-wide]) > div > div:last-child:not(:first-child) { justify-self: end }
+}
+:is([data-hermes-settings-card], .global-settings-card) > [data-hermes-timestamps-row] { border-top: 0 }
+`
 
 // Splitting a finished turn into batches reads each call's start time, which Hermes draws only while timestamps are on. Desktop has no settings row for them: `display.timestamps` in config.yaml keeps them on, and the `/timestamps` command switches them for the window it is typed in until that window reloads or closes. The plugin leaves the choice to the user: it says which applies and offers the config command, to copy or as a prompt the user sends to the agent.
 function timestampsOn(value) {
@@ -178,11 +199,16 @@ function TimestampsStatus() {
 function SettingsPage({ getPreferences, updatePreference }) {
 	const [preferences, setPreferences] = useState(getPreferences)
 	const change = key => on => setPreferences(updatePreference(key, on))
+	const portal = usePortalShell()
 	return jsxs('div', {
+		// The redesign spaces its sections through this native wrapper.
+		className: portal ? 'global-settings-overview' : undefined,
 		children: [
+			jsx('style', { children: settingsCardCss }),
 			// Groups run top-down like the chat: the conversation, then the calls a turn's work holds, then the composer below it. The “Worked for” line closes the conversation group, just above the calls it opens onto.
 			jsxs(SettingsGroup, {
 				title: 'Conversation',
+				portal,
 				icon: ['MessageSquareText', 'comment'],
 				children: [
 					jsx(ToggleRow, {
@@ -218,6 +244,7 @@ function SettingsPage({ getPreferences, updatePreference }) {
 			}),
 			jsxs(SettingsGroup, {
 				title: 'Tool calls',
+				portal,
 				icon: ['Wrench', 'tools'],
 				children: [
 					jsx(ToggleRow, {
@@ -254,6 +281,7 @@ function SettingsPage({ getPreferences, updatePreference }) {
 			}),
 			jsxs(SettingsGroup, {
 				title: 'Composer',
+				portal,
 				icon: ['PanelBottom', 'layout-panel'],
 				children: [
 					jsx(ToggleRow, {
