@@ -55,7 +55,7 @@ const settingsCardCss = `
 :is([data-hermes-settings-card], .global-settings-card) > [data-hermes-timestamps-row] { border-top: 0 }
 `
 
-// Splitting a finished turn into batches reads each call's start time, which Hermes draws only while timestamps are on. Desktop has no settings row for them: `display.timestamps` in config.yaml keeps them on, and the `/timestamps` command switches them for the window it is typed in until that window reloads or closes. The plugin leaves the choice to the user: it says which applies and offers the config command, to copy or as a prompt the user sends to the agent.
+// Splitting a turn into batches reads each call's start time, which Hermes draws only while timestamps are on. Desktop has no settings row for them: `display.timestamps` in config.yaml keeps them on, and the `/timestamps` command switches them for the window it is typed in until that window reloads or closes. The plugin leaves the choice to the user: it says which applies and offers the config command, to copy or as a prompt the user sends to the agent.
 function timestampsOn(value) {
 	return value === true || value === 'true' || value === 1 || value === 'on'
 }
@@ -146,8 +146,8 @@ function TimestampsStatus() {
 	const warning = 'var(--color-ds-warning, var(--ui-status-warning, #b45309))'
 	const status = {
 		checking: ['var(--ui-text-secondary)', 'Hermes timestamps: checking…'],
-		on: ['var(--color-ds-success, var(--ui-green, #15803d))', 'Hermes timestamps on: finished turns are split by batch.'],
-		window: ['var(--color-ds-success, var(--ui-green, #15803d))', 'Hermes timestamps on in this window only: finished turns are split by batch until it reloads.'],
+		on: ['var(--color-ds-success, var(--ui-green, #15803d))', 'Hermes timestamps on: calls can be grouped by batch.'],
+		window: ['var(--color-ds-success, var(--ui-green, #15803d))', 'Hermes timestamps on in this window only: calls can be grouped by batch until it reloads.'],
 		off: [warning, 'Hermes timestamps off: calls are only grouped by adjacency, not by batch.'],
 		unknown: [warning, 'Hermes timestamps: unknown. Without them, calls are only grouped by adjacency, not by batch.']
 	}[state]
@@ -248,7 +248,7 @@ function SettingsPage({ getPreferences, updatePreference }) {
 				children: [
 					jsx(ToggleRow, {
 						label: 'Lists: foldable trees',
-						description: 'Calls in a row hang from a tree with a minus box that folds them into one line. With Hermes timestamps on, a finished turn gets one tree per batch of calls the model sent together; while a turn runs, all adjacent calls share one.',
+						description: 'Fold calls into one line with the minus box. With Hermes timestamps on, each batch the model requests together gets its own tree, including live calls when their steps are available. Otherwise adjacent calls share a tree.',
 						checked: preferences.treeToggle,
 						onChange: change('treeToggle')
 					}),
@@ -545,7 +545,7 @@ ${openRun} > div:not([data-tool-ticker]) > [data-tool-row]:first-child::after {
 }
 `
 
-// Hermes 1.0 draws a chat's calls as a flat work log, one row per call with no summary line, and folds a finished turn as a whole under "Worked for". The plugin hangs calls in a row from a tree again, with the same box on its rail, and folds the tree into one line of its own. Rows of a finished turn carry the start time of the stored model reply that requested them, so equal start times split a run into the batches the model sent. A running turn stamps each call on this computer as its start arrives, so its trees span every adjacent call instead.
+// Hermes 1.0 draws a chat's calls as a flat work log and folds a finished turn as a whole under "Worked for". Give each batch a fold of its own. History shares one timestamp per model reply; live calls get individual times, so only the gateway's step boundaries tell us which calls the model requested together.
 const treeHead = '[data-hermes-tree-head]'
 const treeRow = `${scope} [data-hermes-tree]`
 const treeFirst = `${scope} [data-hermes-tree="first"]`
@@ -691,7 +691,8 @@ ${foldedHead} > ${treeHead} > button > span {
 `
 
 const streamingMarker = '[data-slot="aui_message-streaming-marker"][data-message-streaming="true"]'
-const turnSelector = '[data-slot="aui_response-group"], [data-slot="aui_assistant-message-root"]'
+// Commentary can seal one bubble while the next streams in the same response.
+const turnOf = node => node.closest('[data-slot="aui_response-group"]') || node.closest('[data-slot="aui_assistant-message-root"]')
 const treeChoiceLimit = 512
 
 // The call's own start time: the first time in its header line, never one inside its opened result.
@@ -734,7 +735,90 @@ function runsOf(content, rows) {
 	return runs
 }
 
+function liveToolBatches() {
+	const turns = new Map()
+	const key = (connection, profile, session) => JSON.stringify([connection, profile, session])
+	function receive(event) {
+		const { type, session_id: session, connectionId, profile, admission_id: admission, seq, payload } = event
+		if (!session) return
+		const route = key(connectionId, profile, session)
+		if (type === 'session.replay_gap') { turns.delete(route); return }
+		if (!admission) return
+		const turn = turns.get(route)
+		if (event.replayed) {
+			if (turn?.admission === admission && seq > turn.seq) turns.delete(route)
+			return
+		}
+		if (type === 'message.start') {
+			if (turn && (turn.admission === admission || (turn.epoch === event.replay_epoch && seq <= turn.seq))) return
+			turns.delete(route)
+			turns.set(route, { admission, seq, epoch: event.replay_epoch, step: null, ids: new Set(), calls: [] })
+			// A disconnected chat need never send a completion.
+			if (turns.size > 64) turns.delete(turns.keys().next().value)
+			return
+		}
+		if (turn?.admission !== admission || seq <= turn.seq) return
+		turn.seq = seq
+		if (type === 'message.complete') { turns.delete(route); return }
+		if (type === 'agent.step') {
+			turn.step = payload?.iteration
+			turn.ids.clear()
+			return
+		}
+		const id = payload?.tool_id
+		if (!turn.step || !id || turn.ids.has(id)) return
+		if (turn.calls.length >= 4096) { turns.delete(route); return }
+		turn.ids.add(id)
+		// The plugin sees tool.start immediately before Desktop stamps the row. Bracket that synchronous dispatch in case the clock ticks between the two reads. Never compare the time between calls.
+		const stamped = Number.isFinite(payload.timestamp)
+		const start = stamped ? Math.trunc(payload.timestamp * 1000) : Date.now()
+		const call = { step: turn.step, start, end: start }
+		turn.calls.push(call)
+		if (!stamped) queueMicrotask(() => { call.end = Date.now() })
+	}
+	const events = ['message.start', 'agent.step', 'tool.start', 'message.complete', 'session.replay_gap']
+	const off = events.map(type => host.onEvent?.(type, receive))
+
+	function forContent(content, rows) {
+		if (!turns.size || !rows.length) return null
+		const anchor = content.closest('[data-chat-surface]')?.dataset.sessionAnchor
+		const state = host.state
+		const main = anchor === 'workspace'
+		if (!main && (!anchor?.startsWith(tileAnchor) || state.focusedStoredSessionId?.get() !== anchor.slice(tileAnchor.length))) return null
+		const session = main ? state.activeSessionId?.get() : state.focusedSessionId?.get()
+		const owner = session === state.focusedSessionId?.get() ? state.focusedSessionOwner?.get() : { connectionId: state.connectionId?.get(), profile: state.profile?.get() }
+		if (!session || !owner) return null
+		const calls = turns.get(key(owner.connectionId, owner.profile, session))?.calls
+		if (!calls?.length) return null
+		// An exact ordered match disambiguates two calls on opposite sides of a step that share a millisecond. Rows omit IDs, so a partial view must also account for hidden calls.
+		const times = rows.map(row => Date.parse(startTime(row)))
+		const complete = calls.length === rows.length && calls.every(({ start, end }, i) => start <= times[i] && times[i] <= end)
+		let index = 0
+		let latest = 0
+		const steps = new Map()
+		for (const [i, time] of times.entries()) {
+			if (complete) { steps.set(rows[i], calls[i].step); continue }
+			while (index < calls.length && calls[index].end < time) index++
+			const call = calls[index]
+			if (!call || !Number.isFinite(time) || time < call.start) continue
+			// If different steps could own this timestamp, a hidden row could shift the boundary.
+			while (calls[latest + 1]?.start <= time) latest++
+			index++
+			if (calls[latest].step === call.step) steps.set(rows[i], call.step)
+		}
+		return steps
+	}
+	return {
+		forContent,
+		dispose() {
+			for (const unsubscribe of off) unsubscribe?.()
+			turns.clear()
+		}
+	}
+}
+
 export function installToolTrees(doc = document, getPreferences = () => defaultPreferences, storage = null) {
+	const live = liveToolBatches()
 	const win = doc.defaultView
 	const style = doc.createElement('style')
 	style.dataset.hermesTreeToggle = ID
@@ -803,23 +887,28 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	function layout(content) {
 		const marked = new Set()
 		if (getPreferences().treeToggle) {
-			const turn = content.closest(turnSelector) || content
-			const settled = !turn.querySelector(streamingMarker)
+			// A background continuation shares the response group with earlier, already stored messages. Only this bubble's marker controls the fallback.
+			const message = content.closest('[data-slot="aui_assistant-message-root"]') || turnOf(content) || content
+			const settled = !message.querySelector(streamingMarker)
 			const rows = chatRows(content)
+			// Between two bubbles there may be no streaming marker at all. A matching admission still owns these live rows until message.complete.
+			const steps = live.forContent(content, rows)
 			if (rows.length) drawnTimestamps.set(rows.some(row => startTime(row) !== null))
 			for (const run of runsOf(content, rows)) {
-				const starts = run.map(startTime)
-				const byStart = settled && starts.every(Boolean)
+				const byStep = steps && run.every(row => steps.has(row))
+				const batches = byStep ? run.map(row => steps.get(row)) : settled ? run.map(startTime) : null
+				const grouped = batches?.every(Boolean)
 				const trees = []
 				run.forEach((row, index) => {
-					if (index && (!byStart || starts[index] === starts[index - 1])) trees.at(-1).push(row)
+					if (index && (!grouped || batches[index] === batches[index - 1])) trees.at(-1).push(row)
 					else trees.push([row])
 				})
 				for (const rows of trees) {
 					if (rows.length < 2) continue
 					const first = rows[0]
 					const start = startTime(first)
-					const key = start ? `${byStart ? 'batch' : 'run'}:${start}` : null
+					// Live starts can coincide across trees and change on hydration. Keep those folds on their own mounted rows, not in history's timestamp store.
+					const key = start && !byStep ? `${grouped ? 'batch' : 'run'}:${start}` : null
 					const open = (key ? choices.get(key) : rowChoices.get(first)) ?? getPreferences().expandToolCalls
 					rows.forEach((row, index) => {
 						marked.add(row)
@@ -846,14 +935,24 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 		if (frameId === null && dirty.size) frameId = win.requestAnimationFrame(flush)
 	}
 
+	function queueTurn(marker) {
+		const turn = turnOf(marker)
+		if (turn) for (const content of turn.querySelectorAll(scope)) dirty.add(content)
+	}
+
+	function navigate() {
+		if (!host.onEvent || !getPreferences().treeToggle) return
+		for (const marker of doc.querySelectorAll(streamingMarker)) queueTurn(marker)
+		schedule()
+	}
+
 	const observer = new win.MutationObserver(records => {
 		for (const record of records) {
 			const target = record.target.nodeType === 1 ? record.target : record.target.parentElement
 			if (!target) continue
-			// A turn starting or settling switches its trees between adjacency and batches.
+			// Settling switches from streamed steps to the stored reply times.
 			if (record.attributeName === 'data-message-streaming') {
-				const turn = target.closest(turnSelector)
-				if (turn) for (const content of turn.querySelectorAll(scope)) dirty.add(content)
+				queueTurn(target)
 				continue
 			}
 			// Streaming prose and thoughts change no run; a block they add or remove is a mutation of the content itself.
@@ -884,8 +983,10 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 
 	return {
 		refresh,
+		navigate,
 		dispose() {
 			disposed = true
+			live.dispose()
 			observer.disconnect()
 			doc.removeEventListener('click', onClick, true)
 			if (frameId !== null) win.cancelAnimationFrame(frameId)
@@ -1771,7 +1872,7 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, foldable tool-call trees split by batch, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.13.1',
+	version: '0.15.0',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences
@@ -1790,9 +1891,16 @@ export default {
 		remember()
 		window.addEventListener('hashchange', remember)
 		ctx.onDispose(() => window.removeEventListener('hashchange', remember))
-		// One listener on the focused chat serves both the status stack and the chat memory.
+		// A focus change can resolve a mounted tile's owner without changing its rows.
 		for (const store of [chats, host.state.profile, host.state.connectionId]) {
-			if (store?.listen) ctx.onDispose(store.listen(store === chats ? (...args) => { rememberChat(args[0]); status.navigate(...args) } : status.navigate))
+			if (store?.listen) ctx.onDispose(store.listen((...args) => {
+				if (store === chats) rememberChat(args[0])
+				status.navigate(...args)
+				tree.navigate()
+			}))
+		}
+		for (const store of [host.state.focusedSessionId, host.state.focusedSessionOwner]) {
+			if (host.onEvent && store?.listen) ctx.onDispose(store.listen(tree.navigate))
 		}
 		// Older hosts without the state atoms keep every other tweak.
 		let duplicates = null

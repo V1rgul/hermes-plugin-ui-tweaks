@@ -89,13 +89,174 @@ test('a finished turn hangs each batch of calls from its own tree, across a list
 	} finally { await page.close() }
 })
 
-test('a running turn trees every adjacent call, then splits into batches once it settles', async () => {
+test('a running turn without a live trace uses adjacency, then splits into batches once it settles', async () => {
 	const page = await fixture({ streaming: true })
 	try {
 		await activatePlugin(page, source)
 		assert.deepEqual(await marks(page), { a1: 'first', a2: 'middle', s1: 'middle', c1: 'middle', card: 'last', d1: 'first', d2: 'last' }, 'live start times are per call, so adjacency decides')
 		await page.evaluate(() => document.querySelector('#marker').removeAttribute('data-message-streaming'))
 		assert.deepEqual(await marks(page), { a1: 'first', a2: 'last', s1: '-', c1: 'first', card: 'last', d1: 'first', d2: 'last' }, 'settling must regroup by batch without a remount')
+	} finally { await page.close() }
+})
+
+async function liveFixture({ ambiguous = false, collision = false, tile = false } = {}) {
+	const page = await fixture({ streaming: true })
+	await page.evaluate(tile => {
+		const surface = document.querySelector('[data-slot="aui_thread-content"]')
+		surface.dataset.chatSurface = ''
+		surface.dataset.sessionAnchor = tile ? 'session-tile:stored' : 'workspace'
+		const listeners = new Map()
+		const route = { connectionId: 'local', profile: 'default' }
+		const atom = value => {
+			const subscribers = new Set()
+			return {
+				get: () => value,
+				listen(fn) { subscribers.add(fn); return () => subscribers.delete(fn) },
+				set(next) { const before = value; value = next; for (const fn of subscribers) fn(value, before) }
+			}
+		}
+		window.pluginHost = {
+			state: { activeSessionId: atom(tile ? 'main' : 'chat'), connectionId: atom(route.connectionId), profile: atom(route.profile), focusedStoredSessionId: atom(tile ? 'main' : 'stored'), focusedSessionId: atom(tile ? 'main' : 'chat'), focusedSessionOwner: atom(route) },
+			onEvent(type, fn) { listeners.set(type, fn); return () => listeners.delete(type) }
+		}
+		let seq = 0
+		window.emit = (type, payload = {}, extra = {}) => {
+			const event = { type, payload, ...route, session_id: 'chat', admission_id: 'turn', seq: ++seq, ...extra }
+			listeners.get(type)?.(event)
+			listeners.get('*')?.(event)
+		}
+		window.listenerCount = () => listeners.size
+	}, tile)
+	await activatePlugin(page, source)
+	await page.evaluate(async ({ ambiguous, collision }) => {
+		const now = Date.now
+		let clock = Date.parse('2026-12-09T10:00:00Z')
+		Date.now = () => clock
+		async function call(id, delay) {
+			if (!collision) clock += delay
+			window.emit('tool.start', { tool_id: id })
+			if (id === 'a1') clock++ // Desktop reads the clock after the plugin listener.
+			document.querySelector(`#${id} time`).dateTime = new Date(clock).toISOString()
+			await Promise.resolve()
+		}
+		try {
+			window.emit('message.start')
+			window.emit('agent.step', { iteration: 1 })
+			await call('a1', 1)
+			window.emit('agent.step', { iteration: 2 }, { session_id: 'other' })
+			window.emit('agent.step', { iteration: 2 }, { connectionId: 'other' })
+			window.emit('agent.step', { iteration: 2 }, { profile: 'other' })
+			window.emit('agent.step', { iteration: 2 }, { admission_id: 'old' })
+			window.emit('message.start', {}, { admission_id: 'old', seq: 1 })
+			await call('a2', 1461)
+			if (ambiguous) {
+				clock += 79
+				window.emit('tool.start', { tool_id: 'hidden' })
+				await Promise.resolve()
+			}
+			// The step and preceding tool share a millisecond; the event order decides.
+			window.emit('agent.step', { iteration: 2 })
+			await call('s1', ambiguous ? 0 : 79)
+			window.emit('agent.step', { iteration: 3 })
+			await call('c1', 1)
+			await call('card', 0)
+			await call('d1', 4)
+			await call('d2', 4)
+		} finally { Date.now = now }
+	}, { ambiguous, collision })
+	return page
+}
+
+test('live batches follow model steps across delays, identical clocks, intervening sessions and separate cards', async () => {
+	const page = await liveFixture()
+	try {
+		const expected = { a1: 'first', a2: 'last', s1: '-', c1: 'first', card: 'last', d1: 'first', d2: 'last' }
+		assert.deepEqual(await marks(page), expected)
+		await page.locator('#a1 [data-hermes-tree-head] button').click()
+		assert.deepEqual(await marks(page), { ...expected, a1: 'first+folded', a2: 'last+folded' })
+		await page.evaluate(() => window.disposePlugin())
+		assert.equal(await page.evaluate(() => window.listenerCount()), 0)
+	} finally { await page.close() }
+})
+
+test('a complete ordered trace disambiguates equal starts on opposite sides of a step', async () => {
+	const page = await liveFixture({ collision: true })
+	try {
+		assert.deepEqual(await marks(page), { a1: 'first', a2: 'last', s1: '-', c1: 'first', card: 'last', d1: 'first', d2: 'last' })
+		await page.locator('#a1 [data-hermes-tree-head] button').click()
+		const folded = await marks(page)
+		assert.equal(folded.a1, 'first+folded')
+		assert.equal(folded.c1, 'first', 'folding one step must leave a simultaneous step open')
+	} finally { await page.close() }
+})
+
+test('a background continuation leaves the earlier stored batches in its response group intact', async () => {
+	const page = await fixture()
+	try {
+		await activatePlugin(page, source)
+		const stored = await marks(page)
+		await page.evaluate(() => {
+			const group = document.querySelector('[data-slot="aui_response-group"]')
+			group.insertAdjacentHTML('beforeend', '<div data-slot="aui_assistant-message-root"><div data-slot="aui_assistant-message-content">Background result</div><span data-slot="aui_message-streaming-marker"></span></div>')
+			group.lastElementChild.lastElementChild.dataset.messageStreaming = 'true'
+		})
+		assert.deepEqual(await marks(page), stored)
+	} finally { await page.close() }
+})
+
+test('interim commentary seals a bubble without dissolving its live batches', async () => {
+	const page = await liveFixture()
+	try {
+		const before = await marks(page)
+		assert.equal(before.a2, 'last')
+		await page.evaluate(() => document.querySelector('#marker').removeAttribute('data-message-streaming'))
+		assert.deepEqual(await marks(page), before, 'a pause between bubbles is not settlement')
+		await page.evaluate(() => {
+			const marker = document.querySelector('#marker')
+			marker.closest('[data-slot="aui_response-group"]').insertAdjacentHTML('beforeend', '<div data-slot="aui_assistant-message-root"><div data-slot="aui_assistant-message-content">More work</div><span data-slot="aui_message-streaming-marker" data-message-streaming="true"></span></div>')
+		})
+		assert.deepEqual(await marks(page), before)
+		await page.evaluate(() => {
+			window.emit('message.complete')
+			document.querySelector('[data-message-streaming]').removeAttribute('data-message-streaming')
+		})
+		assert.equal((await marks(page)).a1, '-', 'distinct historical starts must take over at settlement')
+	} finally { await page.close() }
+})
+
+test('focusing a tile and resolving its owner regroup mounted rows without a new tool event', async () => {
+	const page = await liveFixture({ tile: true })
+	try {
+		assert.equal((await marks(page)).s1, 'middle')
+		await page.evaluate(() => {
+			const state = window.pluginHost.state
+			state.focusedSessionOwner.set(null)
+			state.focusedStoredSessionId.set('stored')
+			state.focusedSessionId.set('chat')
+		})
+		assert.equal((await marks(page)).s1, 'middle')
+		await page.evaluate(() => window.pluginHost.state.focusedSessionOwner.set({ connectionId: 'local', profile: 'default' }))
+		assert.equal((await marks(page)).s1, '-')
+	} finally { await page.close() }
+})
+
+test('a hidden call sharing a timestamp with another step cannot claim its row', async () => {
+	const page = await liveFixture({ ambiguous: true })
+	try {
+		assert.equal((await marks(page)).s1, 'middle', 'the ambiguous run falls back to adjacency rather than ending a tree on the wrong call')
+	} finally { await page.close() }
+})
+
+test('a replay gap invalidates the live trace rather than applying stale steps to a remount', async () => {
+	const page = await liveFixture()
+	try {
+		assert.equal((await marks(page)).s1, '-')
+		await page.evaluate(() => {
+			window.emit('session.replay_gap', {}, { admission_id: undefined })
+			const list = document.querySelector('#list')
+			list.replaceWith(list.cloneNode(true))
+		})
+		assert.equal((await marks(page)).s1, 'middle')
 	} finally { await page.close() }
 })
 

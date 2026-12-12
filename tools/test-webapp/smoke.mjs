@@ -212,6 +212,8 @@ async function smoke(page, context, shot) {
 		await route('/ui-tweaks-example-first-blocks')
 		await page.getByText('Invented text after the math.').waitFor()
 		await page.locator('[data-slot="aui_assistant-message-content"] iframe').first().waitFor()
+		// The last message can mount before Desktop fills in the earlier timestamped blocks.
+		await page.locator('[data-slot="aui_assistant-message-content"] > [data-slot="timeline-timestamp"] + .aui-md').nth(4).waitFor({ state: 'attached' })
 		report.firstBlocks = await page.evaluate(() => Array.from(document.querySelectorAll('[data-slot="aui_assistant-message-content"] > [data-slot="timeline-timestamp"] + .aui-md'), md => {
 			const block = md.firstElementChild.firstElementChild
 			const at = block.getBoundingClientRect()
@@ -348,9 +350,10 @@ async function smoke(page, context, shot) {
 		const historySwitch = page.getByRole('switch', { name: 'Long messages: taller edit box', exact: true })
 		await expandSwitch.waitFor()
 		for (const title of ['Conversation', 'Tool calls', 'Composer']) await page.getByRole('heading', { name: title, exact: true }).waitFor()
-		check(JSON.stringify(await page.locator('section[aria-label] > h3').allTextContents()) === JSON.stringify(['Conversation', 'Tool calls', 'Composer']), 'Settings groups must run top-down: Conversation, Tool calls, Composer')
+		const headings = page.locator('section[aria-label] h3')
+		check(JSON.stringify(await headings.allTextContents()) === JSON.stringify(['Conversation', 'Tool calls', 'Composer']), 'Settings groups must run top-down: Conversation, Tool calls, Composer')
 		// Desktop's SectionHeading look: its shell icon (Tabler in classic, a pixel icon in the redesign), muted, 16px, before the title.
-		const headingIcons = await page.locator('section[aria-label] > h3').evaluateAll(headings => headings.map(h => { const svg = h.querySelector(':scope > svg'); return svg && { cls: svg.getAttribute('class'), w: svg.getBoundingClientRect().width } }))
+		const headingIcons = await headings.evaluateAll(headings => headings.map(h => { const svg = h.querySelector(':scope > svg'); return svg && { cls: svg.getAttribute('class'), w: svg.getBoundingClientRect().width } }))
 		check(headingIcons.every(icon => icon && icon.w === 16 && icon.cls.includes('text-muted-foreground')), `Settings headings must lead with a 16px muted icon: ${JSON.stringify(headingIcons)}`)
 		report.headingIcons = headingIcons.map(icon => icon.cls.split(' ').find(c => /^(tabler-icon-|pixel-icon)/.test(c)) || icon.cls)
 		const timestampRow = page.getByText('Timestamps: share existing lines', { exact: true }).locator('xpath=ancestor::div[contains(@class, "@container")][1]')
@@ -395,6 +398,9 @@ async function smoke(page, context, shot) {
 		await expanded(statusToggle(), true)
 		await expanded(queueToggle(), true)
 		await expanded(queuedTextToggle(), false)
+		// Desktop can keep the chat mounted across Settings. Start the next check with a closed list in either case.
+		await queueToggle().click()
+		await expanded(queueToggle(), false)
 		report.checks.push('queue list expands with status folding disabled while long queued text stays collapsed and the prompt edit box keeps its native cap')
 		await route('/settings?tab=plugins&plugin=hermes-wide-previews%3Asettings')
 		await queueSwitch.waitFor()
