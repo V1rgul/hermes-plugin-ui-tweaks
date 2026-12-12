@@ -7,7 +7,7 @@ const bundle = await build({
 	stdin: {
 		resolveDir: fileURLToPath(new URL('..', import.meta.url)),
 		contents: `
-			import { useEffect, useRef, useState } from 'react'
+			import { Component, useEffect, useLayoutEffect, useRef, useState } from 'react'
 			import { createRoot } from 'react-dom/client'
 			import { jsx, jsxs } from 'react/jsx-runtime'
 			function ToggleRow({ label, description, checked, onChange }) {
@@ -17,12 +17,16 @@ const bundle = await build({
 					jsx('p', { children: description })
 				] })
 			}
+			function SegmentedControl({ options, value, onChange }) {
+				return jsx('div', { children: options.map(({ id, label }) => jsx('button', { type: 'button', 'aria-pressed': value === id, onClick: () => onChange(id), children: label }, id)) })
+			}
 			function ListRow({ title, description, action, below }) {
-				return jsxs('div', { children: [jsx('span', { children: title }), jsx('p', { children: description }), action, below] })
+				// Match the native row inset: the timestamp continuation deliberately consumes this bottom padding.
+				return jsxs('div', { style: { paddingBlock: '0.75rem' }, children: [jsx('span', { children: title }), jsx('p', { children: description }), action, below] })
 			}
 			// The shell icons the settings headings use, as \`icons\` components that pass their props to an svg.
 			const icons = Object.fromEntries(['MessageSquareText', 'Wrench', 'PanelBottom'].map(name => [name, props => jsx('svg', { ...props, 'data-icon': name })]))
-			window.pluginReact = { useEffect, useRef, useState, createRoot, jsx, jsxs, ToggleRow, ListRow, icons }
+			window.pluginReact = { Component, useEffect, useLayoutEffect, useRef, useState, createRoot, jsx, jsxs, ToggleRow, ListRow, SegmentedControl, icons }
 		`
 	},
 	bundle: true,
@@ -57,8 +61,8 @@ export async function activatePlugin(page, source, { disposeImmediately = false,
 		}
 		const modules = {
 			// `host` is a fixture only when a test defines window.pluginHost; otherwise it has no state atoms, as on older hosts.
-			'@hermes/plugin-sdk': moduleUrl("export const ToggleRow = window.pluginReact.ToggleRow; export const ListRow = window.pluginReact.ListRow; export const icons = window.pluginReact.icons; export const usePortalShell = () => window.pluginPortalShell === true; export const host = window.pluginHost || { state: {} }; export const COMPOSER_AREAS = { actions: 'composer.actions' }; export const GHOST_ICON_BTN = 'ghost-icon-btn'"),
-			'react': moduleUrl('export const { useEffect, useRef, useState } = window.pluginReact'),
+			'@hermes/plugin-sdk': moduleUrl("export const TITLEBAR_AREAS = window.ledgerFixture && { center: 'titleBar.center' }; export const MessageTextContent = ({text}) => text; export const ToggleRow = window.pluginReact.ToggleRow; export const ListRow = window.pluginReact.ListRow; export const SegmentedControl = window.pluginReact.SegmentedControl; export const icons = window.pluginReact.icons; export const usePortalShell = () => window.pluginPortalShell === true; export const host = window.pluginHost || { state: {} }; export const COMPOSER_AREAS = { actions: 'composer.actions' }; export const GHOST_ICON_BTN = 'ghost-icon-btn'"),
+			'react': moduleUrl('export const { Component, useEffect, useLayoutEffect, useRef, useState } = window.pluginReact'),
 			'react/jsx-runtime': moduleUrl('export const jsx = window.pluginReact.jsx; export const jsxs = window.pluginReact.jsxs')
 		}
 		let root
@@ -95,7 +99,7 @@ export async function activatePlugin(page, source, { disposeImmediately = false,
 			onDispose(dispose) { disposers.push(dispose) },
 			register(contribution) {
 				// Re-registering an id replaces it, as in the real registry.
-				if (contribution.area.startsWith('composer.')) {
+				if (contribution.area.startsWith('composer.') || contribution.area === 'titleBar.center') {
 					window.pluginContributions[contribution.id] = contribution
 					const remove = () => {
 						if (window.pluginContributions[contribution.id] !== contribution) return

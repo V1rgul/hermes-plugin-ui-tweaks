@@ -115,6 +115,7 @@ async function fixture(groups, stored = {}) {
 	page.setDefaultTimeout(3000)
 	await page.route('https://fixture.invalid/**', route => route.fulfill({ contentType: 'text/html', body: '<article data-slot="aui_assistant-message-content"></article><aside></aside>' }))
 	await page.goto('https://fixture.invalid/')
+	await page.evaluate(key => localStorage.setItem(key, JSON.stringify({ toolLayout: 'tree' })), preferenceStorageKey)
 	await page.evaluate(nativeFixture, { groups, stored })
 	return page
 }
@@ -264,6 +265,7 @@ test('manual pending-edit choices still work when local storage is unavailable',
 			Storage.prototype.setItem = () => { throw new DOMException('Storage denied', 'SecurityError') }
 		})
 		await activate(page)
+		await showSettings(page)
 		await expectExpanded(groupToggle(page), true)
 		await rowToggle(page, 'pending').click()
 		await expectExpanded(rowToggle(page, 'pending'), true)
@@ -285,11 +287,13 @@ test('applies defaults when previously inert activity becomes interactive', asyn
 	} finally { await page.close() }
 })
 
-const expandLabel = 'Lists: expand by default'
+const expandLabel = 'Tree: expand by default'
 const foldLabel = 'File edits: fold diffs by default'
 const preferenceStorageKey = 'hermes.plugin.hermes-wide-previews.preferences'
 async function showSettings(page) {
 	await page.evaluate(() => window.mountPluginSettings())
+	const tree = page.getByRole('group', { name: 'Tool call layout' }).getByRole('button', { name: 'Tree' })
+	if (await tree.getAttribute('aria-pressed') !== 'true') await tree.click()
 	await page.getByRole('switch', { name: expandLabel }).waitFor()
 }
 async function expectChecked(page, label, checked) {
@@ -315,7 +319,7 @@ test('settings group controls and show always-on features without a switch', asy
 		assert.equal(await timestampRow.locator('button, input, [role="switch"]').count(), 0)
 		assert.equal(await conversation.getByRole('switch', { name: 'Previews and cards: full width', exact: true }).count(), 1)
 		assert.equal(await conversation.getByRole('switch', { name: 'Duplicated messages: resync automatically', exact: true }).count(), 1)
-		assert.equal(await settings.getByRole('switch').count(), 11)
+		assert.equal(await settings.getByRole('switch').count(), 10)
 	} finally { await page.close() }
 })
 
@@ -328,13 +332,13 @@ test('settings groups sit in boxes: a bordered one in classic, Desktop\'s own ca
 			return { box: box.matches('[data-hermes-settings-card]') ? 'classic' : box.matches('.portal-card.global-settings-card') ? 'redesign' : null, rows: box.querySelectorAll('[role="switch"]').length, wrapper: section.parentElement.className }
 		}))
 		await showSettings(page)
-		assert.deepEqual(await boxes(), [{ box: 'classic', rows: 4, wrapper: '' }, { box: 'classic', rows: 4, wrapper: '' }, { box: 'classic', rows: 3, wrapper: '' }])
-		// The timestamps row continues the trees switch above it: no divider between them.
+		assert.deepEqual(await boxes(), [{ box: 'classic', rows: 4, wrapper: '' }, { box: 'classic', rows: 3, wrapper: '' }, { box: 'classic', rows: 3, wrapper: '' }])
+		// The timestamps row continues the layout selector above it: no divider between them.
 		assert.equal(await page.locator('[data-hermes-timestamps-row]').evaluate(row => getComputedStyle(row).borderTopWidth), '0px')
 		assert.equal(await page.locator('[data-hermes-settings-card] > :nth-child(2)').first().evaluate(row => getComputedStyle(row).borderTopWidth), '1px')
 		await page.evaluate(() => { window.pluginPortalShell = true })
 		await showSettings(page)
-		assert.deepEqual(await boxes(), [{ box: 'redesign', rows: 4, wrapper: 'global-settings-overview' }, { box: 'redesign', rows: 4, wrapper: 'global-settings-overview' }, { box: 'redesign', rows: 3, wrapper: 'global-settings-overview' }])
+		assert.deepEqual(await boxes(), [{ box: 'redesign', rows: 4, wrapper: 'global-settings-overview' }, { box: 'redesign', rows: 3, wrapper: 'global-settings-overview' }, { box: 'redesign', rows: 3, wrapper: 'global-settings-overview' }])
 		assert.equal(await page.locator('#plugin-settings section.portal-section.global-settings-section > .portal-section-head > h3 > svg').count(), 3)
 	} finally { await page.close() }
 })
@@ -419,6 +423,23 @@ test('changing defaults does not reset manual group or file-edit choices', async
 	} finally { await page.close() }
 })
 
+test('a saved opt-out stays off and the next change replaces legacy switches with one layout', async () => {
+	const page = await fixture([{ id: 'run', rows: [ordinary, edit] }])
+	try {
+		await page.evaluate(key => localStorage.setItem(key, JSON.stringify({ treeToggle: false })), preferenceStorageKey)
+		await activate(page)
+		await page.evaluate(() => window.mountPluginSettings())
+		const layout = page.getByRole('group', { name: 'Tool call layout' })
+		assert.equal(await layout.getByRole('button', { name: 'Off' }).getAttribute('aria-pressed'), 'true')
+		await expectExpanded(groupToggle(page), false)
+		await layout.getByRole('button', { name: 'Tree' }).click()
+		await expectExpanded(groupToggle(page), true)
+		const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), preferenceStorageKey)
+		assert.equal(saved.toolLayout, 'tree')
+		assert.ok(!('treeToggle' in saved) && !('activityLedger' in saved))
+	} finally { await page.close() }
+})
+
 test('settings normalize invalid saved values without losing a valid false value', async () => {
 	const page = await fixture([{ id: 'run', rows: [ordinary, edit] }])
 	try {
@@ -487,8 +508,7 @@ test('repeated plugin reloads leave one controller and do not fight manual choic
 test('a mutation delivery searches a newly mounted run once, and its defaults still apply', async () => {
 	const page = await fixture([{ id: 'run', rows: [ordinary, edit] }])
 	try {
-		// Trees have their own discovery and cost test (tool-trees.test.mjs); this counts the defaults controller's.
-		await page.evaluate(key => localStorage.setItem(key, JSON.stringify({ treeToggle: false })), preferenceStorageKey)
+		// Count group discovery, not the tree controller’s separate row-only query.
 		await page.evaluate(countSearches)
 		await activate(page)
 		await settle(page)
@@ -504,7 +524,7 @@ test('a mutation delivery searches a newly mounted run once, and its defaults st
 		await expectExpanded(groupToggle(page, 'late'), true)
 		for (const id of ['late-read', 'late-patch', 'late-write']) await expectExpanded(rowToggle(page, id), false)
 		await settle(page)
-		const counts = await page.evaluate(() => ({ searches: window.searches('data-tool-'), deliveries: window.additions }))
+		const counts = await page.evaluate(() => ({ searches: window.searches('[data-tool-group]'), deliveries: window.additions }))
 		console.log(`tool discovery searches for ${counts.deliveries} deliveries adding nested elements: ${counts.searches}`)
 		assert.equal(counts.searches, counts.deliveries, 'one search per delivery that added nested elements')
 	} finally { await page.close() }

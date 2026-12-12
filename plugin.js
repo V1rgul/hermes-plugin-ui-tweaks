@@ -1,16 +1,35 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { host, ListRow, ToggleRow } from '@hermes/plugin-sdk'
-import { useEffect, useRef, useState } from 'react'
+import { Component, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 /** Customize chat presentation without changing preview documents or stored messages. */
 const ID = 'hermes-wide-previews'
 const NAME = 'Hermes UI Tweaks'
-const defaultPreferences = { expandWorkedFor: true, expandToolCalls: true, treeToggle: true, foldFileEdits: true, tallerToolDetails: true, foldStatusStack: true, expandQueuedPrompts: true, expandQueuedPromptText: true, tallerPromptEditor: true, autoResync: true, fullWidth: true }
+const defaultPreferences = { expandWorkedFor: true, expandToolCalls: true, toolLayout: 'ledger', foldFileEdits: true, tallerToolDetails: true, foldStatusStack: true, expandQueuedPrompts: true, expandQueuedPromptText: true, tallerPromptEditor: true, autoResync: true, fullWidth: true }
+
+// Mirror the expanded tree's first row and branches, and the ledger's single row of equal items.
+const toolLayouts = [
+	{ id: 'off', label: 'Off' },
+	{ id: 'tree', label: 'Tree', icon: ({ className }) => ledgerPath('M1 1h8v8H1zM5 9v12h5M5 13h5M15 5h6M15 13h6M15 21h6', className) },
+	{ id: 'ledger', label: 'Ledger', icon: ({ className }) => jsx('svg', {
+		className, 'aria-hidden': true, viewBox: '0 0 24 24', fill: 'currentColor', shapeRendering: 'crispEdges',
+		children: jsx('path', { d: 'M1 9h6v6H1zM9 9h6v6H9zM17 9h6v6h-6z' })
+	}) }
+]
 
 function readPreferences(storage) {
 	const saved = storage.get('preferences', {})
-	return Object.fromEntries(Object.entries(defaultPreferences).map(([key, fallback]) => [key, typeof saved?.[key] === 'boolean' ? saved[key] : fallback]))
+	const preferences = { ...defaultPreferences }
+	for (const key of Object.keys(preferences)) {
+		if (typeof preferences[key] === 'boolean' && typeof saved?.[key] === 'boolean') preferences[key] = saved[key]
+	}
+	// Keep the visible layout of older installs. Only the single choice is persisted on the next settings change.
+	if (toolLayouts.some(option => option.id === saved?.toolLayout)) preferences.toolLayout = saved.toolLayout
+	else if (saved?.activityLedger === true) preferences.toolLayout = 'ledger'
+	else if (saved?.treeToggle === false) preferences.toolLayout = 'off'
+	else if (saved?.treeToggle === true || saved?.activityLedger === false) preferences.toolLayout = 'tree'
+	return preferences
 }
 
 // Desktop's shell icons: Tabler in classic, pixel icons in the redesign. The codicon font is only a fallback for hosts without `icons`; its `clippy` is a clipboard with paste arrows, and classic draws it as such.
@@ -246,16 +265,17 @@ function SettingsPage({ getPreferences, updatePreference }) {
 				portal,
 				icon: ['Wrench', 'tools'],
 				children: [
-					jsx(ToggleRow, {
-						label: 'Lists: foldable trees',
-						description: 'Fold calls into one line with the minus box. With Hermes timestamps on, each batch the model requests together gets its own tree, including live calls when their steps are available. Otherwise adjacent calls share a tree.',
-						checked: preferences.treeToggle,
-						onChange: change('treeToggle')
+					jsx(ListRow, {
+						title: 'Layout and icons',
+						description: 'Tree and Ledger share custom tool and service icons. Off keeps Desktop’s original rows and icons.',
+						action: jsx('div', { role: 'group', 'aria-label': 'Tool call layout', children:
+							jsx(sdk.SegmentedControl, { options: toolLayouts, sizing: 'content', value: preferences.toolLayout, onChange: change('toolLayout') })
+						})
 					}),
-					jsx(TimestampsStatus, {}),
-					jsx(ToggleRow, {
-						label: 'Lists: expand by default',
-						description: 'Trees start unfolded, without opening every call’s input/output details. Opening “Worked for” shows them as they were left.',
+					preferences.toolLayout === 'tree' && jsx(TimestampsStatus, {}),
+					preferences.toolLayout === 'tree' && jsx(ToggleRow, {
+						label: 'Tree: expand by default',
+						description: 'Start trees unfolded without opening individual calls. Manual fold choices take precedence.',
 						checked: preferences.expandToolCalls,
 						onChange: change('expandToolCalls')
 					}),
@@ -558,6 +578,20 @@ const rowLine = 'var(--hermes-ui-tweaks-row-line)'
 const lineTop = 'var(--hermes-ui-tweaks-line-top, 0px)'
 const lineMiddle = `calc(${lineTop} + ${rowLine} / 2)`
 export const toolTreeStyles = `
+${scope} [data-hermes-tree-icon] {
+	display: inline-flex;
+	flex: none;
+	gap: 4px;
+	align-items: center;
+}
+${scope} [data-hermes-tree-icon] > svg { width: .875rem; height: .875rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+${scope} [data-hermes-tree-icon] > span { height: .875rem; background: currentColor; mask: center / contain no-repeat }
+/* Running, error and warning glyphs carry a label. They take precedence in either insertion order when Desktop updates a mounted row. */
+${scope} [data-slot="tool-glyph"]:has(+ [data-hermes-tree-icon]):not(:has([aria-label], [role="status"])),
+${scope} [data-slot="tool-glyph"]:has([aria-label], [role="status"]) + [data-hermes-tree-icon],
+${scope} [data-hermes-tree-icon]:has(+ [data-slot="tool-glyph"]) {
+	display: none !important;
+}
 ${scope} {
 	--hermes-ui-tweaks-toggle: 0.5625rem;
 }
@@ -733,7 +767,7 @@ function runsOf(content, rows) {
 		let adjacent = previous !== null
 		if (adjacent && block !== previous) {
 			for (let between = previous.nextElementSibling; between && between !== block; between = between.nextElementSibling) {
-				if (between.getClientRects().length) { adjacent = false; break }
+				if (!between.hasAttribute('data-hermes-ledger') && between.getClientRects().length) { adjacent = false; break }
 			}
 		}
 		if (adjacent) runs.at(-1).push(row)
@@ -825,7 +859,983 @@ function liveToolBatches() {
 	}
 }
 
-export function installToolTrees(doc = document, getPreferences = () => defaultPreferences, storage = null) {
+// Keep call counts independent of writes: a failed patch is still work, and one patch can touch many files.
+function ledgerObject(value) {
+	if (typeof value === 'string') {
+		try { value = JSON.parse(value) } catch { return {} }
+	}
+	return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+}
+
+const ledgerText = value => typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? ''
+const leaf = path => path.split(/[/\\]/).pop()
+
+function ledgerEdits(name, args, result, failed) {
+	if (failed || result.no_change || !['patch', 'write_file', 'skill_manage'].includes(name)) return []
+	const paths = [...new Set([result.files_modified, result.files_created, result.files_deleted].flatMap(list => Array.isArray(list) ? list.filter(path => typeof path === 'string') : []))]
+	const single = result.resolved_path || result.path || args.path
+	const diff = result.diff || result.inline_diff
+	const edits = new Map()
+	if (typeof diff === 'string') {
+		// Parse the returned unified diff, not the requested patch. Hunk lengths distinguish a removed "-- ..." line from a file header.
+		const lines = diff.split(/\r?\n/)
+		let path, edit, before = 0, after = 0, start = 0
+		const finish = end => {
+			if (!path) return
+			const section = lines.slice(start, end).join('\n')
+			if (edit) edit.diff = edit.diff ? `${edit.diff}\n${section}` : section
+			if (before || after || !edit) edits.set(path, { path, unknown: true, diff: section })
+		}
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i]
+			if (before || after) {
+				if (line.startsWith('\\')) continue
+				if (line.startsWith('+')) { edit.plus++; after-- }
+				else if (line.startsWith('-')) { edit.minus++; before-- }
+				else if (line.startsWith(' ')) { before--; after-- }
+				else break
+				if (before < 0 || after < 0) break
+			} else if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
+				finish(i)
+				start = i
+				const next = lines[++i].slice(4).split('	')[0]
+				const file = (next === '/dev/null' ? line.slice(4).split('	')[0] : next).replace(/^[ab]\//, '')
+				path = paths.find(p => p === file) || (paths.length === 1 ? paths[0] : paths.find(p => p.endsWith(`/${file}`))) || single || file
+				edit = null
+				// Hermes emits new V4A files as a /dev/null header and added lines, without a hunk header.
+				if (line === '--- /dev/null' && lines[i + 1]?.startsWith('+')) {
+					edit = { path, plus: 0, minus: 0 }
+					while (lines[i + 1]?.startsWith('+')) { edit.plus++; i++ }
+					edits.set(path, edit)
+				}
+			} else if (line.startsWith('@@ ')) {
+				const match = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line)
+				path ||= paths[0] || single
+				if (!match || !path) { edit = null; break }
+				before = Number(match[1] ?? 1)
+				after = Number(match[2] ?? 1)
+				edit = edits.get(path) || { path, plus: 0, minus: 0 }
+				edits.set(path, edit)
+			}
+		}
+		finish(lines.length)
+		if (/^…/m.test(diff)) for (const edit of edits.values()) Object.assign(edit, { unknown: true, plus: 0, minus: 0 })
+	}
+	// Whole-file writes can overwrite existing files. Bytes written alone are not lines added.
+	if (result.success || result.verified || result.bytes_written != null || paths.length) {
+		for (const path of paths.length ? paths : [single]) {
+			if (typeof path === 'string' && path && !edits.has(path)) edits.set(path, { path, unknown: true })
+		}
+	}
+	return [...edits.values()]
+}
+
+function innerCall(part) {
+	if (part.toolName !== 'tool_call') return null
+	const { calls } = ledgerObject(part.args)
+	return calls?.length === 1 ? calls[0] : null
+}
+
+function toolName(part, inner) {
+	return part.innerToolName || inner?.name || part.toolName
+}
+
+export function ledgerCall(part) {
+	const inner = innerCall(part)
+	const name = toolName(part, inner)
+	const args = ledgerObject(inner ? inner.arguments : part.args)
+	const result = { ...part.toolResultMetadata, ...ledgerObject(part.result) }
+	// Gateway write snapshots are CLI-rendered. Normalize their color escapes and file headers before counting or passing them to Shiki.
+	if (typeof result.inline_diff === 'string' && !result.diff) {
+		result.inline_diff = result.inline_diff.replace(/\x1b\[[\d;]*m/g, '').replace(/^(a\/.+|\/dev\/null) → (b\/.+|\/dev\/null)$/gm, '--- $1\n+++ $2')
+	}
+	const failed = !!(part.isError || part.interrupted || result.success === false || result.error)
+	return { id: part.toolCallId, name, args, result, part, failed, edits: ledgerEdits(name, args, result, failed) }
+}
+
+export function ledgerSummary(calls) {
+	const groups = new Map(), files = new Map(), attempts = new Map()
+	for (const call of calls) {
+		// An edit lives only on the file side. No confirmed path must not look like a changed file or make the call inaccessible.
+		if (!call.edits.length) {
+			if (call.name === 'patch' || call.name === 'write_file') {
+				const state = call.failed ? 'failed' : call.part.result == null && !call.part.completedAt ? 'pending' : 'unconfirmed'
+				if (!attempts.has(state)) attempts.set(state, [])
+				attempts.get(state).push(call)
+				continue
+			}
+			const family = toolFamily(call.name)
+			const key = family ? `family:${family}` : call.name
+			if (!groups.has(key)) groups.set(key, { family, calls: [], counts: new Map() })
+			const group = groups.get(key)
+			group.calls.push(call)
+			group.counts.set(call.name, (group.counts.get(call.name) || 0) + 1)
+		}
+		for (const edit of call.edits) {
+			if (!files.has(edit.path)) files.set(edit.path, { path: edit.path, plus: 0, minus: 0, edits: [] })
+			const file = files.get(edit.path)
+			file.plus += edit.plus ?? 0
+			file.minus += edit.minus ?? 0
+			file.unknown ||= edit.unknown
+			file.edits.push({ call, edit })
+		}
+	}
+	return { groups, files, attempts }
+}
+
+// Only the selected Tabler outlines travel with the single-file plugin. The same geometry in both shells avoids SDK aliases that draw identical icons.
+/* @tabler/icons 3.49.0 · https://tabler.io/icons
+MIT License
+
+Copyright (c) 2020-2026 Paweł Kuna
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+const ledgerIcons = {
+	// Code & files
+	terminal: 'M8 9l3 3l-3 3M13 15l3 0M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12', // terminal-2
+	process_manage: 'M3 12h4l3 8l4 -16l3 8h4', // activity
+	execute_code: 'M7 8l-4 4l4 4M17 8l4 4l-4 4M14 4l-4 16', // code
+	read_file: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M9 9l1 0M9 13l6 0M9 17l6 0', // file-text
+	search_files: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6', // search
+	patch: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M12 10l0 4M10 12l4 0M10 17l4 0', // file-diff
+	write_file: 'M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4M13.5 6.5l4 4', // pencil
+	// Skills & memory
+	skill_view: 'M3 19a9 9 0 0 1 9 0a9 9 0 0 1 9 0M3 6a9 9 0 0 1 9 0a9 9 0 0 1 9 0M3 6l0 13M12 6l0 13M21 6l0 13', // book
+	skill_manage: 'M19 4v16h-12a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12M19 16h-12a2 2 0 0 0 -2 2M9 8h6', // book-2
+	skills_list: 'M5 5a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -14M9 5a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -14M5 8h4M9 16h4M13.803 4.56l2.184 -.53c.562 -.135 1.133 .19 1.282 .732l3.695 13.418a1.02 1.02 0 0 1 -.634 1.219l-.133 .041l-2.184 .53c-.562 .135 -1.133 -.19 -1.282 -.732l-3.695 -13.418a1.02 1.02 0 0 1 .634 -1.219l.133 -.041M14 9l4 -1M16 16l3.923 -.98', // books
+	hindsight_reflect: 'M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6', // sparkles
+	hindsight_recall: 'M12 8l0 4l2 2M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5', // history
+	hindsight_retain: 'M18 7v14l-6 -4l-6 4v-14a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4', // bookmark
+	hindsight_list_pages: 'M9 6l11 0M9 12l11 0M9 18l11 0M5 6l0 .01M5 12l0 .01M5 18l0 .01', // list
+	hindsight_read_page: 'M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12M7 8h10M7 12h10M7 16h10', // article
+	hindsight_search_pages: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6', // search
+	memory: 'M15.5 13a3.5 3.5 0 0 0 -3.5 3.5v1a3.5 3.5 0 0 0 7 0v-1.8M8.5 13a3.5 3.5 0 0 1 3.5 3.5v1a3.5 3.5 0 0 1 -7 0v-1.8M17.5 16a3.5 3.5 0 0 0 0 -7h-.5M19 9.3v-2.8a3.5 3.5 0 0 0 -7 0M6.5 16a3.5 3.5 0 0 1 0 -7h.5M5 9.3v-2.8a3.5 3.5 0 0 1 7 0v10', // brain
+	session_search: 'M8 9h8M8 13h5M11.008 19.195l-3.008 1.805v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v4.5M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // message-search
+	// Web & browser
+	web_search: 'M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M3.6 9h16.8M3.6 15h16.8M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18', // world
+	web_extract: 'M21 12a9 9 0 1 0 -9 9M3.6 9h16.8M3.6 15h8.4M11.578 3a17 17 0 0 0 0 18M12.5 3c1.719 2.755 2.5 5.876 2.5 9M18 14v7m-3 -3l3 3l3 -3', // world-download
+	x_search: 'M4 4l11.733 16h4.267l-11.733 -16l-4.267 0M4 20l6.768 -6.768m2.46 -2.46l6.772 -6.772', // brand-x
+	browser_exec: 'M4 8h16M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12M8 4v4', // browser
+	browser_vault: 'M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0M8 11v-4a4 4 0 1 1 8 0v4', // lock
+	browser_cdp: 'M4 8h16M12.5 20h-6.5a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v7M8 4v4M16 22l5 -5M21 21.5v-4.5h-4.5', // browser-share
+	browser_dialog: 'M8 9h8M8 13h6M14 18h-1l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v4.5M19 22v.01M19 19a2.003 2.003 0 0 0 .914 -3.782a1.98 1.98 0 0 0 -2.414 .483', // message-question
+	// Agent & tools
+	delegate_task: 'M10 13a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M8 21v-1a2 2 0 0 1 2 -2h4a2 2 0 0 1 2 2v1M15 5a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M17 10h2a2 2 0 0 1 2 2v1M5 5a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M3 13v-1a2 2 0 0 1 2 -2h2', // users-group
+	clarify: 'M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M12 16v.01M12 13a2 2 0 0 0 .914 -3.782a1.98 1.98 0 0 0 -2.414 .483', // help-circle
+	todo_list: 'M3.5 5.5l1.5 1.5l2.5 -2.5M3.5 11.5l1.5 1.5l2.5 -2.5M3.5 17.5l1.5 1.5l2.5 -2.5M11 6l9 0M11 12l9 0M11 18l9 0', // list-check
+	cronjob_manage: 'M21 12a9 9 0 1 0 -9.002 9M17.001 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M19.001 15.5v1.5M19.001 21v1.5M22.032 17.25l-1.299 .75M17.27 20l-1.3 .75M15.97 17.25l1.3 .75M20.733 20l1.3 .75M12 7v5l2 2', // clock-cog
+	manage_catalog: 'M7 16.5l-5 -3l5 -3l5 3v5.5l-5 3l0 -5.5M2 13.5v5.5l5 3M7 16.545l5 -3.03M17 16.5l-5 -3l5 -3l5 3v5.5l-5 3l0 -5.5M12 19l5 3M17 16.5l5 -3M12 13.5v-5.5l-5 -3l5 -3l5 3v5.5M7 5.03v5.455M12 8l5 -3', // packages
+	manage_connections: 'M7 12l5 5l-1.5 1.5a3.536 3.536 0 1 1 -5 -5l1.5 -1.5M17 12l-5 -5l1.5 -1.5a3.536 3.536 0 1 1 5 5l-1.5 1.5M3 21l2.5 -2.5M18.5 5.5l2.5 -2.5M10 11l-2 2M13 14l-2 2', // plug-connected
+	tool_call: 'M7 10h3v-3l-3.5 -3.5a6 6 0 0 1 8 8l6 6a2 2 0 0 1 -3 3l-6 -6a6 6 0 0 1 -8 -8l3.5 3.5', // tool
+	tool_describe: 'M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M12 9h.01M11 12h1v4h1', // info-circle
+	tool_search: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6M8 8l-2 2l2 2M12 8l2 2l-2 2', // zoom-code
+	hermes_tool_search: 'M3 21h4l13 -13a1.5 1.5 0 0 0 -4 -4l-13 13v4M14.5 5.5l4 4M12 8l-5 -5l-4 4l5 5M7 8l-1.5 1.5M16 12l5 5l-4 4l-5 -5M16 17l-1.5 1.5', // tools
+	setup_beat: 'M19.5 13.572l-7.5 7.428l-2.896 -2.868m-6.117 -8.104a5 5 0 0 1 9.013 -3.022a5 5 0 1 1 7.5 6.572M3 13h2l2 3l2 -6l1 3h3', // heartbeat
+	show_tip: 'M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3M9.7 17l4.6 0', // bulb
+	gui_tour: 'M3 19a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M19 7a2 2 0 1 0 0 -4a2 2 0 0 0 0 4M11 19h5.5a3.5 3.5 0 0 0 0 -7h-8a3.5 3.5 0 0 1 0 -7h4.5', // route
+	// Desktop
+	desktop_project: 'M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2', // folder
+	desktop_preview: 'M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12M15 4l0 16', // layout-sidebar-right
+	drive_preview: 'M7.904 17.563a1.2 1.2 0 0 0 2.228 .308l2.09 -3.093l4.907 4.907a1.067 1.067 0 0 0 1.509 0l1.047 -1.047a1.067 1.067 0 0 0 0 -1.509l-4.907 -4.907l3.113 -2.09a1.2 1.2 0 0 0 -.309 -2.228l-13.582 -3.904l3.904 13.563', // pointer
+	annotate_preview: 'M3 19h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4M12.5 5.5l4 4M4.5 13.5l4 4M21 15v4h-8l4 -4l4 0', // highlight
+	focus_pane: 'M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M4 8v-2a2 2 0 0 1 2 -2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2 -2v-2', // focus-centered
+	close_terminal: 'M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14M9 9l6 6m0 -6l-6 6', // square-x
+	read_terminal: 'M5 7l5 5l-5 5M12 19l7 0', // terminal
+	read_window_below: 'M8 6a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8M16 16v2a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2h2', // layers-subtract
+	set_theme: 'M12 21a9 9 0 0 1 0 -18c4.97 0 9 3.582 9 8c0 1.06 -.474 2.078 -1.318 2.828c-.844 .75 -1.989 1.172 -3.182 1.172h-2.5a2 2 0 0 0 -1 3.75a1.3 1.3 0 0 1 -1 2.25M7.5 10.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M11.5 7.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M15.5 10.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0', // palette
+	computer_use: 'M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10M7 20h10M9 16v4M15 16v4', // device-desktop
+	// Media
+	vision_analyze: 'M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6', // eye
+	image_generate: 'M15 8h.01M12 21h-6a3 3 0 0 1 -3 -3v-12a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v6M3 16l5 -5c.928 -.893 2.072 -.893 3 0l3.993 3.993M14 14l1 -1c.47 -.452 .995 -.675 1.52 -.67M19 22.5a4.75 4.75 0 0 1 3.5 -3.5a4.75 4.75 0 0 1 -3.5 -3.5a4.75 4.75 0 0 1 -3.5 3.5a4.75 4.75 0 0 1 3.5 3.5', // photo-spark
+	text_to_speech: 'M15 8a5 5 0 0 1 0 8M17.7 5a9 9 0 0 1 0 14M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5', // volume
+	video_generate: 'M15 10l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -1.447 .894l-4.553 -2.276v-4M3 8a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8', // video
+	video_analyze: 'M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12M8 4l0 16M16 4l0 16M4 8l4 0M4 16l4 0M4 12l16 0M16 8l4 0M16 16l4 0', // movie
+	xai_video_edit: 'M4 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M14 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M9.15 14.85l8.85 -10.85M6 4l8.85 10.85', // cut
+	xai_video_extend: 'M15 10l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -1.447 .894l-4.553 -2.276v-4M3 8a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8M7 12l4 0M9 10l0 4', // video-plus
+	// Kanban
+	kanban_create: 'M9 12h6M12 9v6M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14', // square-plus
+	kanban_list: 'M9 6l11 0M9 12l11 0M9 18l11 0M5 6l0 .01M5 12l0 .01M5 18l0 .01', // list
+	kanban_show: 'M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2M9 12h6M9 16h6', // clipboard-text
+	kanban_schedule: 'M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4M14 18a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M15 3v4M7 3v4M3 11h16M18 16.496v1.504l1 1', // calendar-time
+	kanban_block: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M5.7 5.7l12.6 12.6', // ban
+	kanban_unblock: 'M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -6M11 16a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M8 11v-5a4 4 0 0 1 8 0', // lock-open
+	kanban_complete: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M9 12l2 2l4 -4', // circle-check
+	kanban_comment: 'M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1', // message-circle
+	kanban_heartbeat: 'M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1l0 -10M7 20h10M9 16v4M15 16v4M7 10h2l2 3l2 -6l1 3h3', // heart-rate-monitor
+	kanban_link: 'M9 15l6 -6M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463', // link
+	kanban_request_changes: 'M4 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M4 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M16 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M6 8l0 8M11 6h5a2 2 0 0 1 2 2v8M14 9l-3 -3l3 -3', // git-pull-request
+	kanban_request_review: 'M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h4.5m7.5 -10v-4a2 2 0 0 0 -2 -2h-2M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // clipboard-search
+	kanban_attach: 'M15 7l-6.5 6.5a1.5 1.5 0 0 0 3 3l6.5 -6.5a3 3 0 0 0 -6 -6l-6.5 6.5a4.5 4.5 0 0 0 9 9l6.5 -6.5', // paperclip
+	kanban_attach_url: 'M9 15l6 -6M11 6l.463 -.536a5 5 0 0 1 7.072 0a4.993 4.993 0 0 1 -.001 7.072M12.603 18.534a5.07 5.07 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463M16 19h6M19 16v6', // link-plus
+	kanban_attachments: 'M15 3v4a1 1 0 0 0 1 1h4M18 17h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h4l5 5v7a2 2 0 0 1 -2 2M16 17v2a2 2 0 0 1 -2 2h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h2', // files
+	// Generic connector operations
+	connector__get: 'M12 5l0 14M18 13l-6 6M6 13l6 6', // arrow-down
+	connector__post: 'M12 5l0 14M18 11l-6 -6M6 11l6 -6', // arrow-up
+	connector__search_operations: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6', // search
+	connector__list_resources: 'M9 6l11 0M9 12l11 0M9 18l11 0M5 6l0 .01M5 12l0 .01M5 18l0 .01', // list
+	connector__read_resource: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M9 9l1 0M9 13l6 0M9 17l6 0', // file-text
+	// Slack
+	mcp__slack__list_resources: 'M12 6l-8 4l8 4l8 -4l-8 -4M4 14l8 4l8 -4', // stack
+	mcp__slack__read_resource: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M9 17h6M9 13h6', // file-description
+	mcp__slack__slack_add_list_comment: 'M8 9h8M8 13h6M12.01 18.594l-4.01 2.406v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v5.5M16 19h6M19 16v6', // message-plus
+	mcp__slack__slack_add_list_record: 'M20 6v4a1 1 0 0 1 -1 1h-14a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h14a1 1 0 0 1 1 1M12 15l0 4M14 17l-4 0', // row-insert-bottom
+	mcp__slack__slack_add_reaction: 'M20.985 12.528a9 9 0 1 0 -8.45 8.456M16 19h6M19 16v6M9 10h.01M15 10h.01M9.5 15c.658 .64 1.56 1 2.5 1s1.842 -.36 2.5 -1', // mood-plus
+	mcp__slack__slack_complete_file_upload: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M9 15l2 2l4 -4', // file-check
+	mcp__slack__slack_create_canvas: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M12 11l0 6M9 14l6 0', // file-plus
+	mcp__slack__slack_create_conversation: 'M21 14l-3 -3h-7a1 1 0 0 1 -1 -1v-6a1 1 0 0 1 1 -1h9a1 1 0 0 1 1 1v10M14 15v2a1 1 0 0 1 -1 1h-7l-3 3v-10a1 1 0 0 1 1 -1h2', // messages
+	mcp__slack__slack_create_list: 'M12.5 21h-7.5a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v7.5M3 10h18M10 3v18M16 19h6M19 16v6', // table-plus
+	mcp__slack__slack_get_file_upload_url: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M12 11v6M9.5 13.5l2.5 -2.5l2.5 2.5', // file-upload
+	mcp__slack__slack_get_reactions: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M9 10l.01 0M15 10l.01 0M9.5 15a3.5 3.5 0 0 0 5 0', // mood-smile
+	mcp__slack__slack_list_channel_members: 'M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2M16 3.13a4 4 0 0 1 0 7.75M21 21v-2a4 4 0 0 0 -3 -3.85', // users
+	mcp__slack__slack_list_user_channels: 'M5 9l14 0M5 15l14 0M11 4l-4 16M17 4l-4 16', // hash
+	mcp__slack__slack_read_canvas: 'M8 19h-3a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v11a1 1 0 0 1 -1 1M11 17a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v1a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -1', // chalkboard
+	mcp__slack__slack_read_channel: 'M8 9h8M8 13h6M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12', // message
+	mcp__slack__slack_read_file: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M12 17v-6M9.5 14.5l2.5 2.5l2.5 -2.5', // file-download
+	mcp__slack__slack_read_list: 'M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14M3 10h18M10 3v18', // table
+	mcp__slack__slack_read_list_comments: 'M12 11v.01M8 11v.01M16 11v.01M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3l12 0', // message-dots
+	mcp__slack__slack_read_thread: 'M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12M11 8l-3 3l3 3M16 11h-8', // message-reply
+	mcp__slack__slack_read_user_profile: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M9 10a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M6.168 18.849a4 4 0 0 1 3.832 -2.849h4a4 4 0 0 1 3.834 2.855', // user-circle
+	mcp__slack__slack_schedule_message: 'M20.943 13.016a9 9 0 1 0 -8.915 7.984M16 22l5 -5M21 21.5v-4.5h-4.5M12 7v5l2 2', // clock-share
+	mcp__slack__slack_search_channels: 'M15 13v4M13 15h4M10 15a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M22 22l-3 -3M6 18h-1a2 2 0 0 1 -2 -2v-1M3 11v-1M3 6v-1a2 2 0 0 1 2 -2h1M10 3h1M15 3h1a2 2 0 0 1 2 2v1', // zoom-in-area
+	mcp__slack__slack_search_emojis: 'M21 12a9 9 0 1 0 -9 9M9 10h.01M15 10h.01M9.5 15c.658 .672 1.56 1 2.5 1M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // mood-search
+	mcp__slack__slack_search_public: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6', // search
+	mcp__slack__slack_search_public_and_private: 'M11.5 21h-4.5a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2h10M8 11v-4a4 4 0 1 1 8 0v4M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // lock-search
+	mcp__slack__slack_search_users: 'M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0M6 21v-2a4 4 0 0 1 4 -4h1.5M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // user-search
+	mcp__slack__slack_send_message: 'M10 14l11 -11M21 3l-6.5 18a.55 .55 0 0 1 -1 0l-3.5 -7l-7 -3.5a.55 .55 0 0 1 0 -1l18 -6.5', // send
+	mcp__slack__slack_send_message_draft: 'M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415M16 5l3 3', // edit
+	mcp__slack__slack_update_canvas: 'M20 17v-12c0 -1.121 -.879 -2 -2 -2s-2 .879 -2 2v12l2 2l2 -2M16 7h4M18 19h-13a2 2 0 1 1 0 -4h4a2 2 0 1 0 0 -4h-3', // writing
+	mcp__slack__slack_update_list: 'M12 21h-7a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v7M3 10h18M10 3v18M17.001 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M19.001 15.5v1.5M19.001 21v1.5M22.032 17.25l-1.299 .75M17.27 20l-1.3 .75M15.97 17.25l1.3 .75M20.733 20l1.3 .75', // table-options
+	mcp__slack__slack_update_list_comment: 'M8 9h8M8 13h6M12.031 18.581l-4.031 2.419v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v5M17.001 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M19.001 15.5v1.5M19.001 21v1.5M22.032 17.25l-1.299 .75M17.27 20l-1.3 .75M15.97 17.25l1.3 .75M20.733 20l1.3 .75', // message-cog
+	mcp__slack__slack_update_list_record: 'M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14M9 3l-6 6M14 3l-7 7M19 3l-7 7M21 6l-4 4M3 10h18M10 10v11', // table-row
+	// Other integrations
+	discord: 'M8 9h8M8 13h6M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12', // message
+	discord_admin: 'M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3', // shield
+	react_to_message: 'M21 12a9 9 0 1 0 -8.012 8.946M9 10h.01M15 10h.01M9.5 15a3.59 3.59 0 0 0 2.774 .99M18.994 21.5l2.518 -2.58a1.74 1.74 0 0 0 .004 -2.413a1.627 1.627 0 0 0 -2.346 -.005l-.168 .172l-.168 -.172a1.627 1.627 0 0 0 -2.346 -.004a1.74 1.74 0 0 0 -.004 2.412l2.51 2.59', // mood-heart
+}
+const extensionIcon = 'M4 7h3a1 1 0 0 0 1 -1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0 -1 1v3a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-1a2 2 0 0 0 -4 0v1a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h1a2 2 0 0 0 0 -4h-1a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1'
+const connectorIcon = 'M9.785 6l8.215 8.215l-2.054 2.054a5.81 5.81 0 1 1 -8.215 -8.215l2.054 -2.054M4 20l3.5 -3.5M15 4l-3.5 3.5M20 9l-3.5 3.5'
+
+// Transparent masks keep the original artwork’s proportions and inherit the tool ink in either theme.
+const ledgerBrands = {
+	// https://a.slack-edge.com/80588/marketing/img/icons/icon_slack_hash_colored.png
+	slack: { ratio: '96 / 96', mask: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgBAMAAAAQtmoLAAAAMFBMVEX///////////////////////////////////////////////////////////////9Or7hAAAAAEHRSTlMAESIzRFVmd4iZqrvM3e7/dpUBFQAAAylJREFUeNrtmL9rFEEUx783ubuoKGwjVsqBgoUIpwSxERKCraawE0wwVQJitBMLrUwaUSGt5P6DC4KlIXUMxiAEFTQnaCR6elfkh7nb26/F7s7OzM3e3YCFiK+a2X2fnd03b77zdgDdsk/5/XbcObnAd4PoaKJMMpgKO/01ko1CR+ASSbIRdsokyc+d/PtqJEmWAOBA2A6KHYCDoQ93AOBm1FnsAMQ+gQdkaiqdYiuRD8eAfNz29bBoHfm6g0BWflghHZCtgtFJATKy5RmdFKAX04DAFWhVHAHMuwKPXIGvrkDzviOABxVHoHl+pQuQNfqbA2c9ANWeAQTLTq/kGqW/AsgCEMNaxv9YsLsOFJbDWcrLlRwpwHMAwCF5YQQAMg9JfwwA+gx/ks8swDWS9ItS7PQxim1AP2MZFLV2gKttwGj0qEIsiLrtmYBUtZK4aAtI3pTsfBzHK2LEGkLzak42hH3DMK8el/Mm7PuFeVXOrOgxNZJUEHWrQx2g2pFGYV/EFVUGVZdA2LVrHmha9bAp5mz+wSLgx3576p1vYtMG/KoDjDXqpaGNZUtqPAaA/TJ9gMvRjUayu5qpBGCOJPkGClACgBumfytKjNw6yT1PAdaALDDbGteWaHUmilzz3PTQ+4k6APz8CIBLk/hvPVkGyEyMewB2TgOAuHO9OlOObh6eHlJ9uTRZVyZuCwAyc+bEabamFF4hcKE9NTQrIUm+LSSqpiafZg2pgSEQl3DbSMROtykcU4HYp+UBmXUb8An3VGBFUceczZ+7ic8WINSPs4oufU3IUko4bYsTXvcSTpvo5DnscRetpAH2ei4QslB+ZdzyrYCfKJ8pgU0r0JTRCzw19K/tqUSWZPpswwSOWvyDgghGw7Huto2+YdkJNirxxv4FbSPgVPs8F+PS4a1nAXDV2MP9sXA+xXDwIlxijXjo1fDH4MQZbYkum7uPOcK/XMKl/AQOAeCHjrW1FqWw/KnecgSkDPYMcNf1o/eNuEbpiStwxBXIuQKi6DrThT+XS+xewqX9vKaWcAYgF9qionydfmmdDxGcjymcD0Kcj1rcD3O6Hxf9BobV+Q+4OWJcAAAAAElFTkSuQmCC' },
+	// https://raw.githubusercontent.com/vectorize-io/hindsight/main/hindsight-favicon.png
+	hindsight: { ratio: '183 / 133', mask: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALcAAACFBAMAAADr8nQKAAAAMFBMVEX///////////////////////////////////////////////////////////////9Or7hAAAAAEHRSTlMAESIzRFVmd4iZqrvM3e7/dpUBFQAAB5BJREFUeNqtWj2LG0cYfk7ei1egQ04RSJMmgdQpUpjgYkIEsUFGLtIEAiYEUqTKT1iIwGd8QVec4QwX5B+QIoUbQ4otZHIXZPYKp7hw5lK4SCDghSh4xa3yptid0Xzt7IztqWwx89w7z/v9zgL6+vx0vo3QNTiY77PWXdEZEVGRhGEPiYio9dCEiIioeAnsVnS+LQg95odKNykkVgAxE3Homd82WoQLTkQupVaXa9+nrKkEnjdv6xIRjYFrRESpL3hGROUA0cStqj4RzbgwixBWGFChM9cFC6HY0hO8K9jYct53TdqEiDzB+8K0Ihfpm0SUIDq9V53w1OiIqASip7vASCOzI1s5gBR33/t6Fyt/K2dACdx5950brewBJdEzbBHRrrclFoiInqfoEy2bJAewwmYHiFAGxZYSm8AlGPfVwC8AG5whz5UDwDmAFBfc4GDnu3m+jw4/1b5SIEZ5DCRgLWErQXwwrqzF3xRLIKYZMNU418EXQku+tPfWVuv064xDdgMi+lqkrjNyjbgBhsQWiFAxdaaBfh0Vhy3R04yKf9b8UFsiKjMKCrlTIqKjvWFbdpTj/q4v+KgxWah2/g1ecd1wgL+4/2rY/6aeyfY4nJaSOd2/6KoxI4iK1SB1x5Zikyvyg1BODGxH8RLiRP41Ws+nNjPVxLyDBflHxcDSNQuqFttrLZuf5iEkWh26Y/ntp/qYF/h3gZa7FaAi4XUIBE8D3NO7WYgCDmTB5Tx58yJYsd7SplDwmPWgFfyWVGA0tpGn2XxsEll6Cy7pM7o2V3rS6xrFPfJU6cRs/qJM9cAtfUdk6/0GOxkRlYdjW/OXa9hCX5HZHmaG6INsnUa2zTSRNN1l3R8W5immylNfaKxa1ZryWGtkpcZWCBCrf0/D5j/3TKn0RrZPRDS/OlFcIZPORUMy1zKRN6WKUPMdcZtJ3R9OZQWOqHXdy8zGuV9fP+Y0cMwok3bFFLIUVmZSTRoLqkeydUxDwBP5lOB1UWmlalNiGbwXgF3KQamQG8g+UQGcZIlWu2f+4LnsVDkwPOQyj4gWiIkK4EwG770EK92q7yH6AxERocOAEheBi1p8XXiXc0stk38KVDKyzjGPsEwLm96jom29uQMerS06R+8/KrmGLSMp51qqLXiCUd1SE6s4j4hmsq59HUmrKbpElCJ6Tmnd6o+IngHx2GzhNkMFF64z5nOELWH3fQ18y09y7UQhN7Lr8c5UA5/4gadaN8gkd4o45FBLPb7hZaGBC7C8dsViHH2hX7If7Py1CezVgiaGUTAEh67EOJIJOWM7g11v718YxRSPwx0USvH7If/HG/7jVuMfkuPGVgan4YGrb0sgE9vOgHi+cOEovxbhea60HJnVEzPg4dFfH4l4tZECwJ3LJrmPHzx+fNx52yxmP76vHVn9csVeUxZ2VnghhPjAnqDXgq8G7qLSYGUmy5FZVBpbQ5mZ18ZGXNEnBkbY2d5xP0hIyeHo1I3tDGqFs70x6ebY0VXWjp63jpOsTjIkovPWmJm0vprYfGSoBJI4iJUmXkoFjbXRnnuM2cxrTjS5GkRn7e9b5jVjQ65RS17yEF0RXGnvohDBrTct1ESQtsiy8Hubs3dJuZvGkiEAvdCyXuGWJfF+IVQk7Uuc3m0qs2cB74+2fHIIdMsGz2gfi8RTa60mYMaDjOwqnXkk82hqqzIzq72N3Lo05y3ll7flZyPP9chn1qopyldy+wtOx/1nktZHv9ArSva7sKqOmfWbdwcFSwHWt9lQryXSdlzFH3AhFc+NUm+oT0O9x6damVhY4khuczgWzIpEZtYUhQPGp0YEKAx+S+e+Fs5vKf+7WMu5PlzY97FwVtaCjjR2u81dnX/U1cv4tKFWWIR5kFWBs8Ycx8JZkdGv/bDHlAltKC+xV4kWB9RarfWrhj4MqBKrae3AVQLuy+nkuqMGHWyPzfyTEZX7g2FzVyXOXG+erR0dZDI/G7X//eOh6l+zH/HWJ195TL1iGTw6x2tdNXqVQr6//HrB636zybCWAUPLPadZWvr8ZOSNvbRZZqI65Vxt0iNv8FSJM6uTMyXSdOvIECtxwntsweRgv6j9UEm+qeKds4BhbiGHyPVHF0zyeCVRliFz6ETOU7kYAR7XmegST+hlPRyeBQxzqzExHytXHyW8kN5HiShFvEqAm7IdRf6CC9GBeJ4ow3Ii2sXk95IPQZOAYa7aMy2BCRXAVIBXnxIREavAi5A5dKLUe0uA6ITxT9Hq7J9GAFj1+ZaYh5c3AgbzDwFU59/Xm7IEGZe88BlkWPJmVpnZlJbS54O1QkdUVBafazNr15I7lX4F3qXfZM6REaXAHiyfHE38tCk0xIS4XMYzsc14Y49cxKyYMfRIRZTlc9ab/E/GZg6PvSbE2nB/JIH35AihV/HNtD+xlRsJ/4fC1iGrHmsT31nZzDoMKveqR9/Cdr70rWSemBv71vJry11O3vaSW/Vo6eczdzVpaHX1WcswaGHTWkMdHO2oYrO2ORaz8Nr8iUJ8IJLNrLlW7qqMb3D0b9H2sdRg8Cbo7/RnZ438AgAeXdF+vvrD0z32Gsqh209PBMz/7qQH2JQI0NcAAAAASUVORK5CYII=' },
+	// https://vitibot.fr/wp-content/uploads/2021/02/cropped-grappe-logo-vitibot-270x270.png
+	myvitibot: { ratio: '208 / 266', mask: 'data:image/png;base64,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' },
+	// https://www.elastic.co/apple-touch-icon.png
+	elk: { ratio: '180 / 180', mask: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALQAAAC0BAMAAADP4xsBAAAAMFBMVEX///////////////////////////////////////////////////////////////9Or7hAAAAAEHRSTlMAESIzRFVmd4iZqrvM3e7/dpUBFQAABl1JREFUeNrtWztvI1UUPjN+JLazO6ZBKxqnQVqBkFMimk0LTdyyIK0paIBVDBIVRfIDQLvSStuukSiRYgrqZIVEQbOuoHQkCkSB4rycjV+HYmbsuXNf37XHnU+TmZ2ZM2fOPd93HtdLtJa1rGW18h0z86iZuV7/BcfSylbzu5yQ2yw177Mou5lpPmBekW5Zc1a666yS7Qw031Fq5hvtAx4cdRPNhfOq7glU9WPdhWB7SasrV9pLN+XlrNZrplJnKauDvuHiuLCM1SbNlO8sYbXRaJ3ZGqtz3/Pk2fy0Y35z3oFh74XMFkdsiS1yBWt+K3piEunes6lm1NeFYXw03CAiIrYao4Kkytd/zI6KIXvYv7OELWNtxz1Ai9uIQ7zp/HhUBEJP5xHZoruJ4/AtCCUXEYecJLFAREQNWszZUngkYyr0BCPSsvtacGzoQUawIDtbckg7edLFAbxh9bXXkPyOkeOmVbX48i4RUQEz2xpHgUwNd6Bl5K7NapALEKvTzwmunrrUKXmbaqHQGruotoJGcN+1ttRDODsNGZZh0APLOs99jdCCsWlR3YVLBEkaFtUn2hOr7FpUd6STYlY9hYDGKhFRBQwQ7lusvvoh7et8dl2W90VsxlTBKg5WK+VheO9wBaqJPjxj5gFYOrmpJnq/x5dERPQic9VEb57gSVel2l5fM2pKOvH6tDKxqs6vTnUOVtUy+jo/dm1jDA2NYPXGiP9Z+Pu/NRZAzMz8r0j9Phh6A6Pb47uGu9psqRdjLno0v2+YyBgY0C9MmsvCreOWup5yacG0Hz79Jqr3F+UPzxBk11so0pWdtG/I3pXwz+GSgVfWr3qwYOD5pveGrDq0Gv1OfPCnKaZVEQUHXhBViYLV6l65jFU6cafp96nchQaPs2gNwMCrK1GpeaoNdBwjseO8RuJjZpCZoZ6miKJhao4SXBJe7iGBVxbq/dkytnRddfjnbcMafhQf/Bq/okEQcUbv9HtA4ClJ0Lev/rGF8XwNC5YAgj8AAi+SDrCKAlfu2QMvkktEtbAge/bAkx8LjIiZyXvWwIukaYW5RHkV3R7EsRJphpB9LqUdcehxGfNWsKuquDwiojPluH9QUQzGbhXJT95G8GZWq1nzE8W/DRNJ8Hy2BoYvPzDi7FFDCS914KUpas+EloKw4vM10wReaqITmNCyn1Qz/8iBiZD7RtUiCbwUdO8bAi+l+q588TS+FjVgf6eAeWGE2yXpF2IovVVMTHUzaQ4MfN2Wr6jrmLoNx+lLMxNrlv3WgpoiJnOgNzRo8U6TSBzLoH2oBsqtlvquVEYz83gHrAQG6S5GhZaUpHQfAylEA3H5oSYtlZ2MKfOpU7ZOgaafQktKfrEEHjPzoboSmcXklua53+IbelinVzehRQPjOtaPFaTN68Ba590xX49z4yiuSz6O0WJo+0shkq5114fK6L/WoEXpkiOsyIiCeNtMDli7oGQaE1pk5JTRXq+eeJ+te+6bgqivSuwWtEiGHcHzi5/tVTHg7IHTlEEHZaXfOqYRIjDKiuaFbBhWqMpJDxiSlUjXX52bHqs5jG0+cJrn5KCJ0Iy37/eMSNSNt7CRULEHhkcBG74Jc8zCETSTQ0fhYuWQeyKnTmnp0Ul4ut73H1s009kS8/sdo2Z4g4etu1j+wuPqtusmITyupjf6jlbj0qeVqQ5rleaCO3d2yNR4/DWqeh9V/Xp++7OMHTKa7+d+xT8hTzxwQ8zs9PcMfd1PZ7q/qlk5RBqe3j/NSvWJtKWcy9RqYYOsaAH61iW6BSzRwjRntnq8ODJ9yzn6E2J2fxU7IWbXiZ5AUp3IDfjEprqNqR7KVo8sEYLmAsXvuC6CTPnatEyS6hsHMOYdXYmxU1MeSFStqrHqSW61AbDVcNUCA5/bs8x/C67iPsA7eNJ9kJ5kWazmNoyYZI0HMSaSw0LHvjLGh6IDKwwXAGMaimo0jrruazgNMqugqqmRegs0IQeWTuTFzn4Jf94TtGz3wvboR9xzFbAfDVvS2x2sdIfS2AW0aGq+tpBYDS8nHM3GjNZlmeryRi/C2mgjpfu11qY2kY3B3whr0+5rbfXy+fIJ+pWJ85ZxiI4AbzcXLi8TBKj6zzuTe9nULPL8YlwlWo3u7DQTFc4UVJqVfDr/HdQhZS1fnjEzjz+jtaxlLSuV/wFI8UVlyHAi2QAAAABJRU5ErkJggg==' },
+}
+const ledgerSymbols = {
+	kanban: 'M4 4l6 0M14 4l6 0M4 10a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2l0 -8M14 10a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2l0 -2', // layout-kanban
+	discord: 'M8 12a1 1 0 1 0 2 0a1 1 0 0 0 -2 0M14 12a1 1 0 1 0 2 0a1 1 0 0 0 -2 0M15.5 17c0 1 1.5 3 2 3c1.5 0 2.833 -1.667 3.5 -3c.667 -1.667 .5 -5.833 -1.5 -11.5c-1.457 -1.015 -3 -1.34 -4.5 -1.5l-.972 1.923a11.913 11.913 0 0 0 -4.053 0l-.975 -1.923c-1.5 .16 -3.043 .485 -4.5 1.5c-2 5.667 -2.167 9.833 -1.5 11.5c.667 1.333 2 3 3.5 3c.5 0 2 -2 2 -3M7 16.5c3.5 1 6.5 1 10 0' // brand-discord
+}
+
+function toolFamily(name) {
+	if (name.startsWith('hindsight_')) return 'hindsight'
+	if (name.startsWith('kanban_')) return 'kanban'
+	if (name === 'discord' || name === 'discord_admin') return 'discord'
+	const server = /^mcp__(.+?)__/.exec(name)?.[1]
+	return server && Object.hasOwn(ledgerBrands, server) ? server : null
+}
+
+const familyNames = { slack: 'Slack', hindsight: 'Hindsight', elk: 'Elastic', myvitibot: 'VitiBot', kanban: 'Kanban', discord: 'Discord' }
+
+function actionName(name) {
+	const action = name.split('__').at(-1).replace(/^(hindsight|slack|kanban)_/, '').replaceAll('_', ' ')
+	return action.charAt(0).toUpperCase() + action.slice(1)
+}
+
+// One disclosure per service. The action counters are labels, not nested controls or filters.
+function ledgerCounters(groups, selected, toggle) {
+	return Array.from(groups, ([key, { family, calls, counts }]) => {
+		const expanded = key === selected
+		if (!family) {
+			const label = `${key} · ${calls.length}`
+			return jsxs('button', { type: 'button', 'data-hl-tool': key, title: label, 'aria-label': label, 'aria-expanded': expanded, onClick: event => toggle(key, event.currentTarget), children: [
+				ledgerIcon(key), number(calls.length)
+			] }, key)
+		}
+		const logo = ledgerBrands[family]
+		const label = `${familyNames[family]} · ${calls.length}`
+		const actions = Array.from(counts, ([name, count]) => `${actionName(name)} ${count}`).join(', ')
+		return jsxs('button', { type: 'button', className: 'hl-family', 'data-hl-family': family, title: `${label} — ${actions}`, 'aria-label': `${label} — ${actions}`, 'aria-expanded': expanded, onClick: event => toggle(key, event.currentTarget), children: [
+			jsx('span', { className: 'hl-mark', 'aria-hidden': true, children: logo
+				? jsx('span', { className: 'hl-logo', style: { aspectRatio: logo.ratio, maskImage: `url("${logo.mask}")` } })
+				: ledgerPath(ledgerSymbols[family]) }),
+			jsx('span', { className: 'hl-operations', children: Array.from(counts, ([name, count]) => jsxs('span', {
+				'data-hl-tool': name, title: `${name} · ${count}`, children: [ledgerIcon(name), number(count)]
+			}, name)) })
+		] }, key)
+	})
+}
+
+function operationPath(name) {
+	const key = Object.hasOwn(ledgerIcons, name) ? name : name.replace(/^mcp__.+?__/, 'connector__')
+	return Object.hasOwn(ledgerIcons, key) ? ledgerIcons[key] : null
+}
+
+function toolPath(name) {
+	return operationPath(name) || (name.startsWith('mcp__') ? connectorIcon : extensionIcon)
+}
+
+function ledgerIcon(name) {
+	return ledgerPath(toolPath(name))
+}
+
+function ledgerPath(path, className) {
+	return jsx('svg', {
+		className, 'aria-hidden': true, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2,
+		strokeLinecap: 'round', strokeLinejoin: 'round', children: jsx('path', { d: path })
+	})
+}
+
+const ledgerStrips = new Set(['patch', 'write_file', 'execute_code', 'browser_exec', 'web_extract', 'hindsight_read_page', 'read_terminal', 'read_window_below', 'kanban_attachments', 'kanban_show', 'kanban_attach', 'kanban_attach_url', 'image_generate', 'video_generate', 'xai_video_edit', 'xai_video_extend', 'browser_cdp'])
+const ledgerLabels = new Set(['skill_view', 'tool_describe', 'focus_pane', 'close_terminal', 'set_theme', 'browser_vault', 'kanban_heartbeat', 'react_to_message', 'gui_tour', 'show_tip'])
+const isStrip = name => ledgerStrips.has(name) || /__(?:read_resource|slack_read_(?:file|canvas|list|user_profile))$/.test(name)
+const isLabel = name => ledgerLabels.has(name) || name.endsWith('__slack_add_reaction')
+
+function callPreview({ name, args, edits, failed }) {
+	if (name === 'process_manage') return [args.action, args.session_id].filter(Boolean).join(' ')
+	if (name === 'read_file') return [args.path, args.offset && `from ${args.offset}`, args.limit && `${args.limit} lines`].filter(Boolean).join(' · ')
+	if (name === 'search_files') return [args.pattern, args.path, args.file_glob].filter(Boolean).join(' · ')
+	if (name === 'skill_view') return [args.name, args.file_path].filter(Boolean).join(' / ')
+	if (name === 'browser_vault') return args.action || name
+	if (name === 'patch' || name === 'write_file') return edits.length > 1 ? `${edits.length} files` : leaf(edits[0]?.path || args.path || (failed ? 'Failed' : name))
+	if (name === 'skill_manage') return args.operations?.map?.(op => `${op.action} ${op.name}`).join(', ') || name
+	if (name === 'execute_code' || name === 'browser_exec') return args.code?.split?.('\n')[0] || name
+	return ledgerText(args.command ?? args.query ?? args.queries ?? args.names ?? args.name ?? args.question ?? args.prompt ?? args.operationId ?? args.action ?? args.path ?? args.urls ?? args.tasks?.[0]?.goal ?? args.text ?? args.task_id ?? args.uri ?? name)
+}
+
+function fileLanguage(path = '') {
+	const ext = String(path).split('.').pop().toLowerCase()
+	return ({ js: 'javascript', cjs: 'javascript', mjs: 'javascript', ts: 'typescript', py: 'python', sh: 'bash', yml: 'yaml', rs: 'rust', h: 'c', hpp: 'cpp', cc: 'cpp', cs: 'csharp', ps1: 'powershell', rb: 'ruby' })[ext] || (/^(tsx|jsx|yaml|json|css|html|sql|cpp|c|java|go|toml|xml|lua|php|vue|swift|diff|dockerfile)$/.test(ext) ? ext : '')
+}
+
+// Only the Desktop renderer parses Markdown or tokenizes code. Foreign results must not launch directives or resolve local media.
+function richText(text, language) {
+	if (!text) return null
+	if (!sdk.MessageTextContent || !language || text.length > 100000) return jsx('pre', { children: text })
+	if (language !== 'markdown') {
+		const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/^\s*(`+)/gm)].map(match => match[1].length + 1)))
+		text = `${fence}${language}\n${text}\n${fence}`
+	}
+	return jsx(sdk.MessageTextContent, { text, media: false, previewOnly: true })
+}
+
+function ledgerResult(call, edit) {
+	if (edit?.diff) return richText(edit.diff, 'diff')
+	const { name, args, part, result } = call
+	if (part.result === undefined && !result.error && !result.inline_diff && !result.diff) return part.interrupted ? 'Interrupted' : part.completedAt ? 'No output recorded' : 'Waiting for output…'
+	if (name === 'skill_view' && typeof result.content === 'string') {
+		const front = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(result.content)?.[0] || ''
+		return jsxs('div', { children: [richText(front, 'yaml'), richText(result.content.slice(front.length), 'markdown')] })
+	}
+	if (name === 'process_manage' && 'output_preview' in result) {
+		return jsxs('div', { children: [
+			jsx('div', { children: [result.status, result.pid && `PID ${result.pid}`, result.uptime_seconds != null && `${result.uptime_seconds}s`].filter(Boolean).join(' · ') }),
+			jsx('pre', { children: result.output_preview || result.output || result.error || 'No output recorded' }),
+			richText(result.command, 'bash')
+		] })
+	}
+	const value = result.diff || result.inline_diff || (result.result ?? part.result)
+	const output = result.output != null ? [result.output, result.error].filter(Boolean).map(ledgerText).join('\n') : result.content ?? result.matches_text ?? result.analysis ?? result.error ?? value
+	let lang = ''
+	if (result.diff || result.inline_diff) lang = 'diff'
+	else if (name === 'read_file') lang = fileLanguage(args.path)
+	else if (['hindsight_reflect', 'hindsight_recall', 'web_extract', 'web_search', 'vision_analyze'].includes(name)) lang = 'markdown'
+	else if (typeof output === 'object') lang = 'json'
+	else if (typeof output === 'string' && /^[\s]*[\[{]/.test(output)) {
+		try { JSON.parse(output); lang = 'json' } catch { /* Mixed logs stay plain. */ }
+	}
+	return richText(ledgerText(output) || 'No output', lang)
+}
+
+function canAnimate(node) {
+	return node.animate && !node.ownerDocument.defaultView.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+const rollTiming = { duration: 200, easing: 'cubic-bezier(.22,.72,.24,1)' }
+
+// A fresh counter rolls in from an empty slot. Clip to its final bounds like the fixed window around an incrementing digit.
+function rollIn(node, clip = false) {
+	const frames = [{ transform: 'translateY(-100%)' }, { transform: 'translateY(0)' }]
+	if (clip) {
+		frames[0].clipPath = 'inset(100% 0 0 0)'
+		frames[1].clipPath = 'inset(0% 0 0 0)'
+	}
+	return node.animate(frames, rollTiming)
+}
+
+// Snapshot the mounted row just before React inserts the new items. Relative offsets ignore transcript scrolling and avoid sliding a whole service and its actions twice.
+function headerPositions(root) {
+	const positions = new Map()
+	const origin = root.getBoundingClientRect()
+	for (const el of root.querySelectorAll('.hl-tools > button, .hl-operations > span, .hl-files, .hl-files > button, .hl-digit, .hl-times')) {
+		const parent = el.parentElement.closest('button, .hl-files, .hl-operations > span, .hl-times')
+		const box = el.getBoundingClientRect()
+		const base = positions.get(parent)?.box || origin
+		positions.set(el, { box, parent, x: box.left - base.left, y: box.top - base.top })
+	}
+	return positions
+}
+
+class LedgerHeader extends Component {
+	getSnapshotBeforeUpdate(previous) {
+		if (previous.calls === this.props.calls || !canAnimate(this.node)) return null
+		// A result-only update usually changes no counter. Only file edits can add an item without appending a call.
+		if (previous.calls.length === this.props.calls.length && this.props.calls.every((call, i) => {
+			const old = previous.calls[i]
+			return call.name === old.name && (call.part === old.part || (!call.edits.length && !old.edits.length && call.name !== 'patch' && call.name !== 'write_file'))
+		})) return null
+		return headerPositions(this.node)
+	}
+	componentDidMount() {
+		// Stored transcripts and a return from the native view are not new tool activity.
+		if (this.props.live && canAnimate(this.node)) {
+			for (const el of this.node.querySelectorAll('.hl-tools > button, .hl-files > button')) rollIn(el, true)
+		}
+	}
+	componentDidUpdate(previous, state, before) {
+		if (!before) return
+		const after = headerPositions(this.node)
+		for (const [el, { parent, x, y }] of after) {
+			const old = before.get(el)
+			if (!old) {
+				// A new group already carries its own icons and digits. Animate only the outermost addition.
+				if (!parent || before.has(parent)) rollIn(el, true)
+			} else if (old.x !== x && old.y === y) {
+				// Translate is independent of the vertical roll on the digit inside the slot.
+				el.animate([{ translate: `${old.x - x}px 0` }, { translate: '0px 0' }], rollTiming)
+			}
+		}
+	}
+	render() {
+		return jsx('div', { className: 'hl-main', ref: node => { this.node = node }, children: this.props.children })
+	}
+}
+
+// Positions are keyed from the right, so 99 → 100 adds a hundreds place without remounting the tens and units.
+function RollingDigit({ digit }) {
+	const node = useRef(null)
+	const last = useRef(digit)
+	useLayoutEffect(() => {
+		const current = node.current, previous = last.current
+		last.current = digit
+		if (digit === previous || !canAnimate(current)) return
+		const old = current.cloneNode(false)
+		old.textContent = previous
+		old.setAttribute('aria-hidden', 'true')
+		old.className = 'hl-old'
+		current.after(old)
+		const enter = rollIn(current)
+		const leave = old.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(100%)' }], { ...rollTiming, fill: 'forwards' })
+		leave.onfinish = () => old.remove()
+		return () => { enter.cancel(); leave.cancel(); old.remove() }
+	}, [digit])
+	return jsx('span', { className: 'hl-digit', children: jsx('span', { ref: node, children: digit }) })
+}
+
+function number(value) {
+	const digits = String(value)
+	return jsx('span', { className: 'hl-number', children: Array.from(digits, (digit, index) => jsx(RollingDigit, { digit }, digits.length - index)) })
+}
+
+function delta(edit) {
+	return jsxs('span', { className: 'hl-delta', children: [
+		edit.unknown && jsx('span', { title: 'Some edits have no recorded line counts', children: '?' }),
+		(!edit.unknown || edit.plus || edit.minus) ? jsxs('span', { className: 'hl-plus', children: ['+', number(edit.plus)] }) : null,
+		(!edit.unknown || edit.plus || edit.minus) ? jsxs('span', { className: 'hl-minus', children: ['−', number(edit.minus)] }) : null
+	] })
+}
+
+// Clip the full-size body rather than scaling the text. Keep it mounted during the closing animation only.
+function LedgerFold({ children }) {
+	const box = useRef(null)
+	const last = useRef(null)
+	const [retained, retain] = useState(false)
+	const open = !!children
+	useLayoutEffect(() => {
+		if (open) last.current = children
+	})
+	useLayoutEffect(() => {
+		const el = box.current
+		if (!open && !retained) return
+		if (open) retain(true)
+		const finish = () => { if (!open) { last.current = null; retain(false) } }
+		if (!canAnimate(el)) { finish(); return }
+		const frames = [{ gridTemplateRows: '0fr' }, { gridTemplateRows: '1fr' }]
+		const animation = el.animate(open ? frames : frames.reverse(), { duration: open ? 185 : 155, easing: 'cubic-bezier(.22,.72,.24,1)' })
+		animation.onfinish = finish
+		return () => { animation.onfinish = null; animation.cancel() }
+	}, [open])
+	return jsx('div', { className: 'hl-fold', ref: box, inert: !open, children: jsx('div', { children: children || (retained ? last.current : null) }) })
+}
+
+function ledgerExit(call) {
+	const code = call.result.exit_code
+	return Number.isInteger(code)
+		? jsx('span', { className: code === 0 ? 'hl-plus' : 'hl-minus', title: `Exit code ${code}`, children: code })
+		: jsx('span', { title: 'No recorded exit code', children: '—' })
+}
+
+function CallDetails({ call, edit, showOriginal }) {
+	const [raw, setRaw] = useState(false)
+	const { name, args, part } = call
+	const input = args.code ?? args.patch ?? args.content
+	const language = name === 'write_file' ? fileLanguage(args.path) : name === 'patch' ? 'diff' : 'python'
+	return jsxs('div', { className: 'hl-details', children: [
+		jsx('div', { className: 'hl-body', children: raw
+			? jsx('pre', { children: ledgerText({ args: part.args, result: part.result, metadata: part.toolResultMetadata }) })
+			: jsxs('div', { children: [
+				isStrip(name) && !call.result.diff && !call.result.inline_diff && typeof input === 'string' && richText(input, language),
+				jsx('div', { className: 'hl-output', children: ledgerResult(call, edit) }),
+				(call.result.truncated || call.result.stdout_truncated) && jsx('div', { children: 'Truncated by the tool' }),
+				part.resultTruncated && jsx('button', { type: 'button', onClick: showOriginal, children: 'Limited preview · open Desktop rows for full output' })
+			] }) }),
+		jsxs('div', { className: 'hl-actions', children: [
+			jsx('button', { type: 'button', title: 'Raw input and output', 'aria-pressed': raw, onClick: () => setRaw(!raw), children: '{}' }),
+			jsx('button', { type: 'button', title: 'Show original Desktop rows', onClick: showOriginal, children: '↳' })
+		] })
+	] })
+}
+
+// ResizeObserver delivers initial sizes before paint. Read the whole batch before toggling masks, including after a text-only change.
+function measurePreviews(entries) {
+	const overflow = entries.map(({ target }) => target.scrollWidth > target.clientWidth)
+	entries.forEach(({ target }, i) => target.toggleAttribute('data-overflow', overflow[i]))
+}
+
+function LedgerPreview({ call, text, open, observer }) {
+	const ref = useRef(null)
+	useLayoutEffect(() => {
+		const node = ref.current
+		if (open) { node.removeAttribute('data-overflow'); return }
+		observer.observe(node)
+		return () => observer.unobserve(node)
+	}, [observer, open, text])
+	const lang = call.args.device === 'user' && /^powershell/i.test(text) ? 'powershell' : 'bash'
+	return jsx('div', { className: 'hl-preview', ref, children: call.name === 'terminal' && open ? richText(text, lang) : text })
+}
+
+function LedgerCalls({ calls, file, name, family, showOriginal }) {
+	const [selected, select] = useState(null)
+	const choose = id => select(active => active === id ? null : id)
+	const detail = call => call && jsx(CallDetails, { call, edit: file?.edits.find(item => item.call === call)?.edit, showOriginal }, call.id)
+	const current = calls.find(call => call.id === selected)
+	const strip = file || isStrip(name) || isLabel(name)
+	const [observer] = useState(() => strip ? null : new ResizeObserver(measurePreviews))
+	if (strip) {
+		return jsxs('div', { className: 'hl-level', children: [
+			jsx('div', { className: 'hl-strip', children: calls.map((call, index) => {
+				const label = callPreview(call)
+				const edit = file ? file.edits[index].edit : call.edits.length === 1 ? call.edits[0] : null
+				const text = isLabel(name) ? label : index + 1
+				if (name === 'browser_vault' || (isLabel(name) && call.part.result == null && !call.failed)) return jsx('span', { children: text }, call.id)
+				return jsxs('button', { type: 'button', title: label, 'aria-expanded': call === current, onClick: () => choose(call.id), children: [
+					text, edit && delta(edit), name === 'execute_code' && ledgerExit(call), call.failed && ' !'
+				] }, call.id)
+			}) }),
+			jsx(LedgerFold, { children: detail(current) })
+		] })
+	}
+	return jsx('div', { className: 'hl-level', 'data-hl-open-family': family || undefined, children: calls.map(call => {
+		const open = call === current
+		const process = name === 'process_manage'
+		const command = name === 'terminal'
+		const text = callPreview(call)
+		return jsxs('div', { children: [
+			jsxs('div', { className: 'hl-line', 'data-hl-operation': call.name, children: [
+				jsx('button', { type: 'button', className: 'hl-toggle', 'aria-label': `#${call.index} ${family ? actionName(call.name) + ' ' : ''}${text}`, title: family ? call.name : undefined, 'aria-expanded': open, onClick: () => choose(call.id) }),
+				jsx('span', { className: 'hl-caret', 'aria-hidden': true, children: '›' }),
+				jsx('span', { className: 'hl-ordinal', children: `#${call.index}` }),
+				family && jsxs('span', { className: 'hl-operation', children: [ledgerIcon(call.name), jsx('span', { children: actionName(call.name) })] }),
+				(command || process) && ledgerExit(call),
+				jsx(LedgerPreview, { call, text, open, observer }),
+				process && !open && jsx('span', { children: call.result.status })
+			] }),
+			jsx(LedgerFold, { children: detail(open && call) })
+		] }, call.id)
+	}) })
+}
+
+// Keep the outgoing calls mounted only until they slide out. The next group is measured at its natural height before paint, including when switching away from an expanded result.
+function useLedgerSelection() {
+	const [selected, select] = useState(null)
+	const panel = useRef(null)
+	const moving = useRef(null)
+	const incoming = useRef(null)
+	const cancel = () => {
+		const animation = moving.current
+		if (animation) { animation.onfinish = null; animation.cancel() }
+		moving.current = null
+		incoming.current = null
+	}
+	useLayoutEffect(() => {
+		const next = incoming.current
+		const el = panel.current
+		cancel()
+		if (el && next?.key === selected && canAnimate(el)) {
+			moving.current = el.animate([
+				{ height: `${next.height}px`, opacity: 0, transform: `translateX(${10 * next.direction}px)` },
+				{ height: `${el.getBoundingClientRect().height}px`, opacity: 1, transform: 'translateX(0)' }
+			], { duration: 108, easing: rollTiming.easing })
+		}
+	}, [selected])
+	useLayoutEffect(() => cancel, [])
+
+	function toggle(key, button) {
+		const el = panel.current
+		const from = button.closest('.hl-main').querySelector('[aria-expanded=true]')
+		cancel()
+		if (!selected || !el || !from || selected === key || !canAnimate(el)) {
+			select(selected === key ? null : key)
+			return
+		}
+		const direction = (from.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) ? 1 : -1
+		const animation = el.animate([
+			{ opacity: 1, transform: 'translateX(0)' },
+			{ opacity: 0, transform: `translateX(${-8 * direction}px)` }
+		], { duration: 82, easing: 'ease-in', fill: 'forwards' })
+		moving.current = animation
+		animation.onfinish = () => {
+			incoming.current = { key, direction, height: el.getBoundingClientRect().height }
+			select(key)
+		}
+	}
+	return { selected, toggle, panel }
+}
+
+function ActivityLedger({ entry }) {
+	const { blocks, calls, tall } = entry
+	const { selected, toggle, panel } = useLedgerSelection()
+	const [original, showOriginal] = useState(false)
+	const firstMount = useRef(entry.live)
+	const { groups, files, attempts } = ledgerSummary(calls)
+	const names = new Set(), duplicates = new Set()
+	for (const path of files.keys()) {
+		if (names.has(leaf(path))) duplicates.add(leaf(path))
+		names.add(leaf(path))
+	}
+	// Never hide Desktop until the replacement mounted. A disabled plugin, renderer failure or detached portal restores the original disclosure controls.
+	useLayoutEffect(() => {
+		firstMount.current = false
+		if (original) return
+		for (const block of blocks) block.setAttribute('data-hermes-ledger-covered', '')
+		return () => { for (const block of blocks) block.removeAttribute('data-hermes-ledger-covered') }
+	}, [blocks, original])
+	if (original) return jsx('button', { type: 'button', onClick: () => showOriginal(false), children: 'Back to activity ledger' })
+	const file = selected?.startsWith('file:') ? files.get(selected.slice(5)) : null
+	const attempt = selected?.startsWith('attempt:') ? attempts.get(selected.slice(8)) : null
+	const family = groups.get(selected)?.family
+	const group = file ? file.edits.map(edit => edit.call) : attempt || groups.get(selected)?.calls
+	return jsxs('div', { className: 'hl-ledger', 'data-tall': tall || undefined, children: [
+		jsxs(LedgerHeader, { calls, live: firstMount.current, children: [
+			groups.size > 0 && jsx('div', { className: 'hl-tools', children: ledgerCounters(groups, selected, toggle) }),
+			(files.size > 0 || attempts.size > 0) && jsxs('div', { className: 'hl-files', children: [[...files].map(([path, value]) => {
+				const short = leaf(path)
+				return jsxs('button', { type: 'button', 'data-hl-file': path, title: path, 'aria-expanded': value === file, onClick: event => toggle(`file:${path}`, event.currentTarget), children: [
+					jsx('span', { children: duplicates.has(short) ? path : short }),
+					value.edits.length > 1 && jsxs('span', { className: 'hl-times', children: ['×', number(value.edits.length)] }), delta(value)
+				] }, path)
+			}), Array.from(attempts, ([state, list]) => {
+				const key = `attempt:${state}`
+				return jsxs('button', { type: 'button', 'data-hl-attempt': state, 'aria-expanded': selected === key, onClick: event => toggle(key, event.currentTarget), children: [
+					number(list.length), ` ${state} edit${list.length === 1 ? '' : 's'}`
+				] }, key)
+			})] })
+		] }),
+		jsx(LedgerFold, { children: group && jsxs('div', { className: 'hl-panel', ref: panel, children: [
+			!file && !attempt && !family && !operationPath(selected) && jsx('div', { children: selected }),
+			jsx(LedgerCalls, { calls: group, file, family, name: selected, showOriginal: () => showOriginal(true) }, selected)
+		] }) })
+	] })
+}
+
+// Desktop's plugin SDK exposes the renderer but not transcript parts. Read only the ToolEntry immediately owning this native row, never a global "active session" (tiles have independent owners). React alternates the committed branch. If the DOM props cannot identify it, leave the original rows alone.
+function mountedCall(row) {
+	const key = Object.keys(row).find(key => key.startsWith('__reactFiber$'))
+	if (!key) return null
+	const props = row[key.replace('__reactFiber$', '__reactProps$')]
+	const node = row[key]
+	const current = props && (node?.memoizedProps === props ? node : node?.alternate?.memoizedProps === props ? node.alternate : null)
+	const part = current?.return?.memoizedProps?.part
+	return part?.type === 'tool-call' && part.toolCallId && typeof part.toolName === 'string' ? part : null
+}
+
+class LedgerBoundary extends Component {
+	state = { failed: false }
+	static getDerivedStateFromError() { return { failed: true } }
+	render() { return this.state.failed ? null : this.props.children }
+}
+
+// Desktop recreates part wrappers on stream updates. Compare only the immutable inputs read by the ledger, not the clock or wrapper identity.
+function sameLedgerPart(a, b) {
+	if (!a || !b) return false
+	return a === b || a.toolCallId === b.toolCallId && a.toolName === b.toolName && a.innerToolName === b.innerToolName &&
+		a.args === b.args && a.result === b.result && a.toolResultMetadata === b.toolResultMetadata && a.resultTruncated === b.resultTruncated &&
+		a.completedAt === b.completedAt && a.isError === b.isError && a.interrupted === b.interrupted
+}
+
+function installLedgers(ctx, doc, getPreferences) {
+	if (!ctx || !sdk.TITLEBAR_AREAS?.center || !sdk.MessageTextContent) return null
+	const entries = new Map()
+	const cache = new WeakMap()
+	const byContent = new WeakMap()
+	let publish, serial = 0, changed = false
+	// The permanent slot supplies the host's React context, not a title-bar control. The SDK permits React but not react-dom. Keep the React 19 portal record isolated here, with every target owned by this plugin.
+	function Outlet() {
+		const [portals, setPortals] = useState([])
+		useLayoutEffect(() => {
+			publish = () => setPortals(Array.from(entries.values(), item => item.portal))
+			publish()
+			return () => { publish = null }
+		}, [])
+		return portals
+	}
+	ctx.register({ id: 'tool-ledgers', area: sdk.TITLEBAR_AREAS.center, render: Outlet })
+
+	function render(content, rows, used, streaming) {
+		const { tallerToolDetails: tall } = getPreferences()
+		const calls = [], blocks = new Set(), ids = new Set()
+		for (const row of rows) {
+			const part = mountedCall(row)
+			if (!part || ids.has(part.toolCallId)) return false
+			ids.add(part.toolCallId)
+			const block = row.closest('[data-tool-group]') || row
+			if (block.parentElement !== content) return false
+			blocks.add(block)
+			let call = cache.get(row)
+			if (!sameLedgerPart(call?.part, part)) call = ledgerCall(part)
+			const index = calls.length + 1
+			if (call.index !== index) {
+				call = { ...call, index }
+				cache.set(row, call)
+			}
+			calls.push(call)
+		}
+		const first = rows[0], start = blocks.values().next().value
+		used.add(first)
+		let item = entries.get(first)
+		// Desktop can replace the standalone first row when the second call creates a list. Preserve the portal and its open selection across that remount.
+		if (!byContent.has(content)) byContent.set(content, { owners: new Map(), rows: new Set() })
+		const { owners } = byContent.get(content)
+		const old = owners.get(calls[0].id)
+		if (!item && old && !old.isConnected) {
+			item = entries.get(old)
+			entries.delete(old)
+			if (item) entries.set(first, item)
+		}
+		if (!item || item.id !== calls[0].id || item.content !== content) {
+			if (item) remove(first, item)
+			const target = doc.createElement('div')
+			target.dataset.hermesLedger = ''
+			item = { target, key: String(++serial), id: calls[0].id, content }
+			entries.set(first, item)
+		}
+		owners.set(item.id, first)
+		if (item.target.nextSibling !== start) content.insertBefore(item.target, start)
+		const prev = item.entry
+		const sameBlocks = prev && blocks.size === prev.blocks.size && [...blocks].every(b => prev.blocks.has(b))
+		if (sameBlocks && prev.tall === tall && calls.length === prev.calls.length && calls.every((c, i) => c === prev.calls[i])) return true
+		item.entry = { calls, blocks: sameBlocks ? prev.blocks : blocks, tall, live: !prev && streaming }
+		item.portal = {
+			$$typeof: Symbol.for('react.portal'), key: item.key, containerInfo: item.target, implementation: null,
+			children: jsx(LedgerBoundary, { children: jsx(ActivityLedger, { entry: item.entry }) })
+		}
+		changed = true
+		return true
+	}
+
+	function remove(first, item) {
+		item.target.remove()
+		const { owners, rows } = byContent.get(item.content)
+		if (owners.get(item.id) === first) owners.delete(item.id)
+		rows.delete(first)
+		entries.delete(first)
+		changed = true
+	}
+
+	// Only reconcile the previous runs of this message. Remounts can transfer a portal to a different first row.
+	function prune(content, used) {
+		const index = byContent.get(content)
+		if (!index) return
+		for (const first of index.rows) {
+			const item = entries.get(first)
+			if (item?.content === content && !used.has(first)) remove(first, item)
+		}
+		index.rows = used
+	}
+	return {
+		render, prune,
+		unchanged: row => sameLedgerPart(cache.get(row)?.part, mountedCall(row)),
+		get size() { return entries.size },
+		flush(cleanup) {
+			if (cleanup) for (const [first, item] of entries) if (!first.isConnected) remove(first, item)
+			if (changed) publish?.()
+			changed = false
+		},
+		dispose() {
+			for (const { target, entry } of entries.values()) {
+				for (const block of entry.blocks) block.removeAttribute('data-hermes-ledger-covered')
+				target.remove()
+			}
+			entries.clear()
+			publish?.()
+		}
+	}
+}
+
+const ledgerStyles = `
+${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: none !important }
+[data-hermes-ledger] {
+	--hl-line: max(1rem, calc(var(--hermes-ui-tweaks-line-height, 18px) * 8 / 9));
+	--hl-ink: var(--ui-text-tertiary, currentColor);
+	--hl-active: var(--ui-accent, var(--ui-text-primary));
+	color: var(--hl-ink);
+	font-size: calc(var(--hermes-ui-tweaks-tool-font-size, 12px) * 10 / 11);
+	line-height: var(--hl-line);
+	font-variant-numeric: tabular-nums;
+	min-width: 0;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+[data-hermes-ledger] button:not(.aui-md *) {
+	font: inherit; color: inherit; cursor: pointer; border: 0; background: none;
+	border-radius: 3px; margin: 0; padding: 0 3px; text-align: start;
+	min-width: 0; max-width: 100%; line-height: var(--hl-line);
+}
+[data-hermes-ledger] button:hover:not(.aui-md *) { color: var(--ui-text-primary); background: var(--ui-control-hover-background) }
+[data-hermes-ledger] button:is([aria-expanded=true],[aria-pressed=true]):not(.aui-md *) {
+	color: var(--hl-active); background: color-mix(in srgb, var(--hl-active) 12%, transparent);
+}
+[data-hermes-ledger] button:focus-visible { outline: 1px solid var(--hl-active); outline-offset: -1px }
+.hl-main, .hl-tools, .hl-files, .hl-strip, .hl-main button, .hl-strip button, .hl-delta, .hl-number, .hl-delta > span {
+	display: flex; align-items: center; gap: 0 3px;
+}
+.hl-main { align-items: flex-start; flex-wrap: wrap; column-gap: 40px; overflow: clip }
+.hl-tools, .hl-files { flex: 0 0 max-content; min-width: 0; max-width: 100%; flex-wrap: wrap }
+/* Each direct child is one group, including a standalone tool. Only the file list has a divider. */
+.hl-tools { --hl-icon: max(14px, 1.15em); --hl-within: 4px; column-gap: 20px }
+[data-hermes-ledger] .hl-tools > button { padding-inline: 0; flex: none }
+.hl-tools svg { width: var(--hl-icon); height: var(--hl-icon); flex: none }
+.hl-tools button.hl-family { align-items: flex-start; gap: var(--hl-within) }
+.hl-mark { display: flex; align-items: center; height: var(--hl-line); flex: none }
+.hl-logo { height: var(--hl-icon); background-color: currentColor; mask-size: contain; mask-position: center; mask-repeat: no-repeat }
+.hl-family .hl-operations { display: flex; flex-wrap: wrap; min-width: 0; column-gap: var(--hl-within) }
+.hl-operations > span { display: inline-flex; gap: 3px; align-items: center }
+.hl-operation { display: inline-flex; align-items: center; flex: 0 0 9em; gap: 4px; white-space: nowrap; min-width: 0 }
+.hl-operation svg { flex: none; width: 13px; height: 13px }
+.hl-operation span { text-overflow: ellipsis; overflow: hidden }
+.hl-files [data-hl-attempt=failed] { color: var(--ui-red, #e16770) }
+.hl-files { position: relative; column-gap: 9px }
+/* The separator lives in the gap: clipping the parent also removes it when the whole file group wraps. */
+.hl-tools + .hl-files::before { content: ''; position: absolute; inset-inline-start: -20px; inset-block-start: 0.25em; height: 1em; border-inline-start: 1px solid currentColor; opacity: .6 }
+.hl-files button, .hl-delta { column-gap: 2px }
+.hl-delta, .hl-number, .hl-files button > span:not(:first-child) { flex: none; white-space: nowrap }
+.hl-delta > span, .hl-files button > span { display: inline-flex; gap: 0 }
+.hl-number { display: inline-flex; gap: 0; vertical-align: top }
+.hl-plus { color: var(--ui-green, #37ad79) }
+.hl-minus { color: var(--ui-red, #e16770) }
+.hl-digit { display: inline-grid; position: relative; overflow: hidden; height: var(--hl-line); font-variant-numeric: tabular-nums }
+.hl-digit > span { display: block; grid-area: 1/1; line-height: var(--hl-line) }
+.hl-old { position: absolute; inset: 0 }
+.hl-panel { overflow: clip }
+.hl-fold { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr }
+.hl-fold[inert] { grid-template-rows: 0fr }
+.hl-fold > div { min-height: 0; overflow: clip }
+.hl-level { margin-inline-start: .45rem; padding-inline-start: .45rem; border-inline-start: 1px solid var(--ui-stroke-tertiary, currentColor) }
+.hl-strip { flex-wrap: wrap; column-gap: 6px }
+.hl-strip button { min-height: var(--hl-line) }
+.hl-line { position: relative; display: flex; width: 100%; align-items: start; gap: .45em; padding-inline: 3px }
+.hl-toggle { position: absolute; inset: 0; z-index: 1 }
+.hl-line:hover { color: var(--ui-text-primary) }
+[data-hermes-ledger] .hl-toggle:hover { background: color-mix(in srgb, currentColor 5%, transparent) !important }
+[data-hermes-ledger] .hl-preview [data-slot="code-card"] button { display: none }
+[data-hermes-ledger] .aui-md [data-slot="code-card"] { background: transparent; border-radius: 0; font-size: inherit; line-height: inherit }
+[data-hermes-ledger] .aui-md [data-slot="code-card"] pre { padding: 0 !important; line-height: var(--hl-line) }
+[data-hermes-ledger] .aui-md [data-slot="code-card"] :has(> pre) { max-height: none !important }
+.hl-caret { width: .8em; flex: none; text-align: center }
+.hl-ordinal { flex: none; font-size: .95em; min-width: 3ch; text-align: end }
+.hl-preview { min-width: 0; flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2 }
+.hl-line:has([aria-expanded=false]) .hl-preview { white-space: nowrap; overflow: hidden }
+.hl-preview[data-overflow] { mask-image: linear-gradient(to right, black calc(100% - 2.5em), transparent) }
+[data-hermes-ledger] .hl-toggle[aria-expanded=true] { background: none !important }
+.hl-line:has(.hl-toggle[aria-expanded=true]) .hl-caret { transform: rotate(90deg) }
+.hl-line:has(.hl-toggle[aria-expanded=true]) .hl-preview { color: var(--ui-text-primary) }
+.hl-details { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 4px; padding: 1px 0 3px; font-size: var(--hermes-ui-tweaks-tool-font-size); line-height: var(--hermes-ui-tweaks-line-height) }
+.hl-line + .hl-fold .hl-details { margin-inline-start: 5ch }
+.hl-actions { display: flex; flex-direction: row; align-items: start; font-size: .9em }
+.hl-body { min-width: 0; max-height: min(15rem, 70vh); overflow: auto; scrollbar-width: thin }
+.hl-ledger:not([data-tall]) .hl-body { max-height: 5rem }
+.hl-output { padding-inline-start: .5rem; border-inline-start: 1px solid var(--ui-stroke-tertiary, currentColor) }
+.hl-body pre, .hl-preview pre { white-space: pre-wrap !important; min-width: 0 !important; overflow-wrap: anywhere; font: inherit; font-family: var(--font-mono, monospace); margin: 0; tab-size: 2 }
+[data-hermes-ledger] .aui-md { font-size: inherit; line-height: inherit; margin: 0; padding: 0 }
+[data-hermes-ledger] .aui-md :is(p,ul,ol,li,blockquote) { font-size: inherit; line-height: inherit; margin-block: 0 .25em }
+[data-hermes-ledger] .aui-md :is(h1,h2,h3,h4) { font-size: 1.05em; margin-block: .35em }
+`
+
+// The native glyph can be absent (e.g. Hindsight). Keep React's title and status nodes intact; remove only our sibling when leaving Tree.
+const treeIcon = '[data-hermes-tree-icon]'
+function paintTreeIcon(row) {
+	const part = mountedCall(row)
+	const name = part && toolName(part, innerCall(part))
+	const title = row.firstElementChild?.querySelector('[data-slot="tool-title"]')
+	const old = title?.parentElement.querySelector(`:scope > ${treeIcon}`)
+	if (!name || typeof name !== 'string' || !title) { old?.remove(); return }
+	if (old?.dataset.hermesTreeIcon === name) {
+		if (old.nextElementSibling !== title) title.before(old)
+		return
+	}
+	const doc = row.ownerDocument
+	const icon = doc.createElement('span')
+	icon.dataset.hermesTreeIcon = name
+	icon.setAttribute('aria-hidden', 'true')
+	icon.title = name
+	function appendPath(d) {
+		const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+		svg.setAttribute('viewBox', '0 0 24 24')
+		const path = doc.createElementNS(svg.namespaceURI, 'path')
+		path.setAttribute('d', d)
+		svg.append(path)
+		icon.append(svg)
+	}
+	const family = toolFamily(name)
+	if (family) {
+		const logo = ledgerBrands[family]
+		if (logo) {
+			const mark = doc.createElement('span')
+			mark.style.aspectRatio = logo.ratio
+			mark.style.maskImage = `url("${logo.mask}")`
+			icon.append(mark)
+		} else appendPath(ledgerSymbols[family])
+	}
+	appendPath(toolPath(name))
+	old?.remove()
+	title.before(icon)
+}
+
+export function installToolTrees(doc = document, getPreferences = () => defaultPreferences, storage = null, ctx = null) {
+	const ledgers = installLedgers(ctx, doc, getPreferences)
+	const ledgerEnabled = () => ledgers && getPreferences().toolLayout === 'ledger'
+	const treeEnabled = () => getPreferences().toolLayout === 'tree'
 	const live = liveToolBatches()
 	const win = doc.defaultView
 	const style = doc.createElement('style')
@@ -838,6 +1848,7 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	const members = new WeakMap()
 	const starts = new WeakMap()
 	const dirty = new Set()
+	let cleanup = false
 	let focusChanged = false
 	let frameId = null
 	let disposed = false
@@ -901,17 +1912,24 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	}
 
 	function layout(content) {
-		const marked = new Set()
-		if (getPreferences().treeToggle) {
+		const marked = new Set(), used = new Set()
+		if (ledgerEnabled() || treeEnabled()) {
 			// A background continuation shares the response group with earlier, already stored messages. Only this bubble's marker controls the fallback.
 			const message = content.closest('[data-slot="aui_assistant-message-root"]') || turnOf(content) || content
 			const settled = !message.querySelector(streamingMarker)
 			const rows = chatRows(content)
 			// Between two bubbles there may be no streaming marker at all. A matching admission still owns these live rows until message.complete.
-			for (const row of rows) starts.set(row, startTime(row))
-			const steps = live.forContent(content, rows, starts)
+			for (const row of rows) {
+				starts.set(row, startTime(row))
+				if (treeEnabled()) paintTreeIcon(row)
+			}
+			const steps = treeEnabled() && live.forContent(content, rows, starts)
 			if (rows.length) drawnTimestamps.set(rows.some(row => starts.get(row) !== null))
 			for (const run of runsOf(content, rows)) {
+				if (ledgerEnabled()) {
+					ledgers.render(content, run, used, !settled)
+					continue
+				}
 				const byStep = steps && run.every(row => steps.has(row))
 				const batches = byStep ? run.map(row => steps.get(row)) : settled ? run.map(row => starts.get(row)) : null
 				const grouped = batches?.every(Boolean)
@@ -935,6 +1953,8 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 				}
 			}
 		}
+		if (!treeEnabled()) for (const icon of content.querySelectorAll(treeIcon)) icon.remove()
+		ledgers?.prune(content, used)
 		for (const row of content.querySelectorAll('[data-hermes-tree]')) if (!marked.has(row)) unmark(row)
 		for (const head of content.querySelectorAll(treeHead)) if (head.parentElement?.dataset.hermesTree !== 'first') head.remove()
 	}
@@ -948,12 +1968,14 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 		}
 		for (const content of dirty) if (content.isConnected) layout(content)
 		dirty.clear()
+		ledgers?.flush(cleanup)
+		cleanup = false
 		// Only this flush's own head insertions are pending here; native commits run in other tasks.
 		observer.takeRecords()
 	}
 
 	function schedule() {
-		if (frameId === null && (dirty.size || focusChanged)) frameId = win.requestAnimationFrame(flush)
+		if (frameId === null && (dirty.size || focusChanged || cleanup)) frameId = win.requestAnimationFrame(flush)
 	}
 
 	function queueTurn(marker) {
@@ -962,17 +1984,22 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	}
 
 	function navigate() {
-		if (!host.onEvent || !getPreferences().treeToggle) return
+		if (!host.onEvent || !treeEnabled()) return
 		// Several ownership atoms change together on a single click. Resolve them once, after focus has settled.
 		focusChanged = true
 		schedule()
 	}
 
 	const observer = new win.MutationObserver(records => {
-		if (!getPreferences().treeToggle) return
+		if (!treeEnabled() && !ledgerEnabled()) return
 		for (const record of records) {
 			const target = record.target.nodeType === 1 ? record.target : record.target.parentElement
-			if (!target) continue
+			if (!target || target.closest('[data-hermes-ledger]')) continue
+			if (ledgers?.size && !cleanup && record.removedNodes.length && !target.closest(scope)) {
+				for (const node of record.removedNodes) {
+					if (node.nodeType === 1 && !node.isConnected && (node.matches(scope) || node.querySelector(scope))) { cleanup = true; break }
+				}
+			}
 			// Settling switches from streamed steps to the stored reply times.
 			if (record.attributeName === 'data-message-streaming') {
 				queueTurn(target)
@@ -985,7 +2012,9 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 				if (dirty.has(content)) continue
 				// Results, elapsed time and the end timestamp change within a row, not its membership. Re-read only that row's start, and repair a head removed by a native remount.
 				const row = target.closest('[data-tool-row]')
-				if (row && starts.get(row) === startTime(row)) {
+				if (row && ledgerEnabled() && ledgers.unchanged(row) && starts.get(row) === startTime(row)) continue
+				if (row && !ledgerEnabled() && starts.get(row) === startTime(row)) {
+					if (record.type === 'childList' && (target === row || row.firstElementChild?.contains(target))) paintTreeIcon(row)
 					if (target !== row || row.dataset.hermesTree !== 'first' || row.querySelector(`:scope > ${treeHead}`)) continue
 				}
 				dirty.add(content)
@@ -1003,7 +2032,8 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	doc.addEventListener('click', onClick, true)
 
 	function refresh() {
-		style.textContent = getPreferences().treeToggle ? treeToggleStyles + toolTreeStyles : ''
+		cleanup = !!ledgers?.size
+		style.textContent = (treeEnabled() ? treeToggleStyles + toolTreeStyles : '') + (ledgerEnabled() ? ledgerStyles : '')
 		for (const content of doc.querySelectorAll(scope)) dirty.add(content)
 		if (frameId !== null) win.cancelAnimationFrame(frameId)
 		flush()
@@ -1017,8 +2047,10 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 			disposed = true
 			live.dispose()
 			observer.disconnect()
+			ledgers?.dispose()
 			doc.removeEventListener('click', onClick, true)
 			if (frameId !== null) win.cancelAnimationFrame(frameId)
+			for (const icon of doc.querySelectorAll(treeIcon)) icon.remove()
 			for (const head of doc.querySelectorAll(treeHead)) head.remove()
 			for (const row of doc.querySelectorAll('[data-hermes-tree]')) unmark(row)
 			style.remove()
@@ -1153,11 +2185,11 @@ export function installToolDefaults(doc = document, getPreferences = () => defau
 
 	function applyDefaults(owner) {
 		if (initialized.has(owner) || !owner.isConnected) return
-		const { expandWorkedFor, expandToolCalls, foldFileEdits } = getPreferences()
+		const { expandWorkedFor, expandToolCalls, foldFileEdits, toolLayout } = getPreferences()
 		const summary = owner.matches(workSummary)
 		const group = !summary && owner.matches('[data-tool-group]')
 		// Mutations queue every owner while any default is on; one whose default is off, or an ordinary row, costs no lookup.
-		if (!(summary ? expandWorkedFor : group ? expandToolCalls : foldFileEdits && owner.matches('[data-file-edit]'))) return
+		if (!(summary ? expandWorkedFor : group ? toolLayout === 'tree' && expandToolCalls : foldFileEdits && owner.matches('[data-file-edit]'))) return
 		if (!inChat(owner) || owner.closest('[inert], [aria-hidden="true"]')) return
 		const button = toggleFor(owner)
 		if (!button || button.disabled) return
@@ -1168,8 +2200,8 @@ export function installToolDefaults(doc = document, getPreferences = () => defau
 
 	// Only enabled defaults are searched for; with all off nothing is, while manual clicks are still tracked below.
 	function ownerQuery() {
-		const { expandWorkedFor, expandToolCalls, foldFileEdits } = getPreferences()
-		return [expandWorkedFor && workSummary, expandToolCalls && `${scope} [data-tool-group]`, foldFileEdits && `${scope} [data-tool-row]`].filter(Boolean).join(', ')
+		const { expandWorkedFor, expandToolCalls, foldFileEdits, toolLayout } = getPreferences()
+		return [expandWorkedFor && workSummary, toolLayout === 'tree' && expandToolCalls && `${scope} [data-tool-group]`, foldFileEdits && `${scope} [data-tool-row]`].filter(Boolean).join(', ')
 	}
 
 	function queueOwner(node) {
@@ -1248,7 +2280,7 @@ export function installToolDefaults(doc = document, getPreferences = () => defau
 // Only a full rebuild from the server clears it: Desktop does that for a `session.replay_gap`, so the resync delivers one to the renderer's own gateway socket. Nothing is sent to the server.
 const proseSelector = 'p, pre, h1, h2, h3, h4, h5, h6, li:not(:has(p))'
 const userSelector = '[data-slot="aui_user-message-root"]'
-const ignoredSelector = '[data-tool-row], [data-tool-group], [data-slot^="aui_thinking"], [data-slot="aui_reasoning-text"]'
+const ignoredSelector = '[data-hermes-ledger], [data-tool-row], [data-tool-group], [data-slot^="aui_thinking"], [data-slot="aui_reasoning-text"]'
 const userMark = '\u0000user '
 
 export function transcriptBlocks(surface) {
@@ -1934,8 +2966,8 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 export default {
 	id: ID,
 	name: NAME,
-	description: 'Full-width previews, foldable tool-call trees split by batch, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.15.0',
+	description: 'Full-width previews, tool activity ledgers and foldable trees, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
+	version: '0.16.0',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences
@@ -1947,7 +2979,7 @@ export default {
 		ctx.onDispose(status.dispose)
 		const prompts = installPromptTextDefaults(document, getPreferences)
 		ctx.onDispose(prompts.dispose)
-		const tree = installToolTrees(document, getPreferences, ctx.storage)
+		const tree = installToolTrees(document, getPreferences, ctx.storage, ctx)
 		ctx.onDispose(tree.dispose)
 		const chats = chatStore()
 		const remember = () => rememberChat(chats?.get?.())
@@ -1981,11 +3013,11 @@ export default {
 			ctx.storage.set('preferences', preferences)
 			// Changing one switch must not rewrite unrelated styles or rediscover every mounted chat control.
 			if (key === 'fullWidth' || key === 'tallerToolDetails') styles.refresh()
-			if (key === 'expandWorkedFor' || key === 'expandToolCalls' || key === 'foldFileEdits') tools.refresh()
+			if (key === 'toolLayout' || key === 'expandWorkedFor' || key === 'expandToolCalls' || key === 'foldFileEdits') tools.refresh()
 			if (key === 'autoResync') duplicates?.refresh()
 			if (key === 'foldStatusStack' || key === 'expandQueuedPrompts') status.refresh()
 			if (key === 'tallerPromptEditor' || key === 'expandQueuedPromptText') prompts.refresh()
-			if (key === 'treeToggle' || key === 'expandToolCalls') tree.refresh()
+			if (['toolLayout', 'expandToolCalls', 'tallerToolDetails'].includes(key)) tree.refresh()
 			return preferences
 		}
 		const page = {

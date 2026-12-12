@@ -1,0 +1,393 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { before, after, test } from 'node:test'
+import { activatePlugin, countSearches } from './plugin-host.mjs'
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const source = await readFile(process.env.PLUGIN_SOURCE || new URL('../plugin.js', import.meta.url), 'utf8')
+let browser
+before(async () => { browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) }) })
+after(async () => { await browser?.close() })
+
+async function fixture(t, reducedMotion = 'no-preference') {
+	const page = await browser.newPage({ reducedMotion })
+	t.after(() => page.close())
+	page.setDefaultTimeout(4000)
+	await page.route('https://fixture.invalid/**', route => route.fulfill({ contentType: 'text/html', body: '<header></header><main data-slot="aui_assistant-message-content"></main>' }))
+	await page.goto('https://fixture.invalid/')
+	await page.evaluate(() => { window.ledgerFixture = true })
+	await activatePlugin(page, source)
+	await page.evaluate(() => {
+		window.mountContribution('tool-ledgers', document.querySelector('header'))
+		const { createRoot, jsx } = window.pluginReact
+		const root = createRoot(document.querySelector('main'))
+		function ToolEntry({ part }) {
+			const glyph = part.toolName === 'terminal' && jsx('span', { 'data-slot': 'tool-glyph', children: jsx('svg', { 'aria-hidden': true }) })
+			const title = jsx('span', { 'data-slot': 'tool-title', children: part.args.command || part.toolName })
+			return jsx('div', { 'data-tool-row': '', children: window.pluginReact.jsxs('div', { children: [glyph, title, jsx('time', { dateTime: part.timestamp })] }) })
+		}
+		window.drawParts = parts => root.render(parts.map(part => jsx(ToolEntry, { part: { type: 'tool-call', ...part } }, part.toolCallId)))
+		window.drawTools = names => root.render(names.map((toolName, index) => jsx(ToolEntry, {
+			part: { type: 'tool-call', toolCallId: String(index), toolName, args: { query: `request ${index}` }, result: 'ok' }
+		}, index)))
+		window.draw = (count, edits = 0) => {
+			const rows = Array.from({ length: count + edits }, (_, i) => {
+				const call = i < count ? { toolName: 'terminal', args: { command: `echo ${i}` }, result: { exit_code: 0, output: `out ${i}` } }
+					: { toolName: 'patch', args: { path: 'demo' }, result: { success: true, diff: '@@ -1 +1 @@\n-old\n+new' } }
+				return jsx(ToolEntry, { part: { type: 'tool-call', toolCallId: `${call.toolName}-${i}`, ...call } }, i)
+			})
+			root.render(rows.length === 1 ? rows[0] : jsx('div', { 'data-tool-group': '', children: rows }))
+		}
+		window.rolls = []
+		const animate = Element.prototype.animate
+		Element.prototype.animate = function (frames, options) {
+			if (this.closest('.hl-digit')) window.rolls.push([this.textContent, frames[0].transform, frames[1].transform])
+			return animate.call(this, frames, options)
+		}
+	})
+	return page
+}
+
+test('one layout choice switches mounted calls without an animation setting', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => { window.draw(2); window.mountPluginSettings() })
+	const layout = page.getByRole('group', { name: 'Tool call layout' })
+	const select = name => layout.getByRole('button', { name, exact: true }).click()
+	const motion = page.getByRole('switch', { name: 'Ledger: animate changes' })
+	await page.locator('[data-hl-tool=terminal]').waitFor()
+	assert.deepEqual(await layout.locator('[aria-pressed=true]').allTextContents(), ['Ledger'])
+	assert.equal(await motion.count(), 0)
+	await select('Tree')
+	assert.equal(await page.locator('[data-hermes-tree-head] button').getAttribute('aria-expanded'), 'true')
+	assert.equal(await page.locator('[data-hermes-ledger-covered], [data-hermes-ledger]').count(), 0)
+	assert.equal(await motion.count(), 0)
+	await select('Off')
+	assert.equal(await page.locator('[data-hermes-tree-head], [data-hermes-ledger]').count(), 0)
+	assert.equal(await page.locator('[data-tool-row]:visible').count(), 2)
+	await select('Ledger')
+	await page.locator('[data-hl-tool=terminal]').waitFor()
+	assert.equal(await motion.count(), 0)
+	assert.equal(await page.locator('[data-tool-row]:visible').count(), 0)
+})
+
+test('Tree reuses the service and operation artwork, preserves status and restores native glyphs on Off', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => { window.drawTools(['terminal', 'hindsight_reflect', 'hindsight_recall']); window.mountPluginSettings() })
+	const select = name => page.getByRole('group', { name: 'Tool call layout' }).getByRole('button', { name }).click()
+	const paths = selector => page.locator(selector).evaluateAll(nodes => nodes.map(n => n.getAttribute('d')))
+	const logo = await page.locator('.hl-logo').evaluate(el => el.style.maskImage)
+	const actions = await paths('.hl-tools svg path')
+	await select('Tree')
+	const glyph = page.locator('[data-slot=tool-glyph]')
+	const icon = page.locator('[data-hermes-tree-icon=terminal]')
+	assert.equal(await glyph.isVisible(), false)
+	assert.equal(await icon.isVisible(), true)
+	assert.deepEqual(await paths('[data-hermes-tree-icon] svg path'), actions)
+	assert.equal(await page.locator('[data-hermes-tree-icon=hindsight_reflect] > span').evaluate(el => el.style.maskImage), logo)
+	await glyph.evaluate(el => el.firstChild.setAttribute('aria-label', 'Error'))
+	assert.equal(await glyph.isVisible(), true)
+	assert.equal(await icon.isVisible(), false)
+	await glyph.evaluate(el => el.firstChild.removeAttribute('aria-label'))
+	await select('Off')
+	assert.equal(await page.locator('[data-hermes-tree-icon]').count(), 0)
+	assert.equal(await glyph.isVisible(), true)
+})
+
+test('tool counters are compact, distinct and accessible even for extensions without custom artwork', async t => {
+	const page = await fixture(t)
+	const names = ['terminal', 'search_files', 'hindsight_recall', 'hindsight_reflect', 'mcp__example__read_resource', 'mcp__example__unexpected', 'future_tool', 'another_tool']
+	await page.evaluate(names => window.drawTools(names), names)
+	const tools = page.locator('[data-hl-tool]')
+	await tools.last().waitFor()
+	assert.deepEqual(await tools.allTextContents(), names.map(() => '1'))
+	assert.deepEqual(await tools.evaluateAll(buttons => buttons.map(button => button.title)), names.map(name => `${name} · 1`))
+	const paths = await tools.locator('svg path').evaluateAll(nodes => nodes.map(node => node.getAttribute('d')))
+	assert.equal(paths.length, names.length)
+	assert.equal(new Set(paths.slice(0, -1)).size, names.length - 1)
+	await page.getByRole('button', { name: 'another_tool · 1' }).click()
+	assert.match(await page.locator('.hl-level').innerText(), /request 7/)
+	await page.getByRole('button', { name: 'future_tool · 1' }).click()
+	await page.locator('[data-hl-operation=future_tool]').waitFor()
+	assert.match(await page.locator('.hl-level').innerText(), /request 6/)
+})
+
+test('standalone tools use the full group gap without extra dividers', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => window.drawTools(['terminal', 'memory', 'hindsight_recall', 'hindsight_reflect', 'read_file']))
+	const tools = page.locator('.hl-tools')
+	await tools.waitFor()
+	const layout = await tools.evaluate(node => {
+		const boxes = Array.from(node.children, el => el.getBoundingClientRect())
+		const [a, b] = Array.from(node.querySelectorAll('.hl-operations [data-hl-tool]'), el => el.getBoundingClientRect())
+		return {
+			between: boxes.slice(1).map((box, i) => box.left - boxes[i].right),
+			dividers: Array.from(node.children).filter(el => getComputedStyle(el, '::before').borderInlineStartWidth !== '0px').length,
+			within: b.left - a.right,
+			markGap: a.left - node.querySelector('.hl-mark').getBoundingClientRect().right
+		}
+	})
+	assert.deepEqual(layout, { between: [20, 20, 20], dividers: 0, within: 4, markGap: 4 })
+})
+
+test('service marks group interleaved calls without merging operations or renumbering history', async t => {
+	const page = await fixture(t)
+	const calls = ['hindsight_recall', 'mcp__slack__slack_read_channel', 'memory', 'hindsight_reflect', 'mcp__slack__slack_search_public', 'mcp__elk__get', 'mcp__myvitibot__get', 'hindsight_recall']
+	await page.evaluate(names => window.drawTools(names), calls)
+	const marks = page.locator('.hl-logo')
+	await marks.last().waitFor()
+	const images = await marks.evaluateAll(async nodes => Promise.all(nodes.map(async logo => {
+		const style = getComputedStyle(logo)
+		const img = new Image()
+		img.src = style.maskImage.slice(5, -2)
+		await img.decode()
+		const { width, height } = logo.getBoundingClientRect()
+		return { src: img.src, distortion: Math.abs(width - height * img.naturalWidth / img.naturalHeight), monochrome: style.backgroundColor === style.color }
+	})))
+	assert.equal(images.length, 4)
+	assert.equal(new Set(images.map(image => image.src)).size, 4)
+	assert.ok(images.every(image => image.src.startsWith('data:image/png;base64,') && image.monochrome && image.distortion < 0.02))
+	assert.equal(await page.locator('.hl-family [data-hl-tool=memory]').count(), 0)
+	const hindsight = page.getByRole('button', { name: /Hindsight · 3/ })
+	assert.equal(await hindsight.locator('button').count(), 0)
+	assert.deepEqual(await hindsight.locator('[data-hl-tool]').allTextContents(), ['2', '1'])
+	await hindsight.locator('[data-hl-tool=hindsight_reflect]').click()
+	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#1', '#4', '#8'])
+	assert.deepEqual(await page.locator('.hl-operation').allTextContents(), ['Recall', 'Reflect', 'Recall'])
+	assert.equal(await page.locator('.hl-operation svg').count(), 3)
+	await page.getByRole('button', { name: '#4 Reflect request 3' }).click()
+	assert.equal(await page.locator('.hl-output').textContent(), 'ok')
+	await hindsight.locator('[data-hl-tool=hindsight_recall]').click()
+	assert.equal(await hindsight.getAttribute('aria-expanded'), 'false')
+	await page.locator('[data-hl-family=slack] .hl-mark').click()
+	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#2', '#5'])
+	await hindsight.focus()
+	await page.keyboard.press('Enter')
+	await page.locator('[data-hl-open-family=hindsight]').waitFor()
+	assert.equal(await hindsight.getAttribute('aria-expanded'), 'true')
+	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#1', '#4', '#8'])
+})
+
+test('an edits-only run has no duplicate counter or empty tool column', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => window.draw(0, 3))
+	const files = page.locator('[data-hl-file]')
+	await files.waitFor()
+	assert.equal(await page.locator('.hl-tools, [data-hl-attempt]').count(), 0)
+	assert.equal(await files.textContent(), 'demo×3+3−3')
+	await files.click()
+	assert.equal(await page.locator('.hl-strip button').count(), 3)
+	await page.locator('.hl-strip button').last().click()
+	assert.match(await page.locator('.hl-output').textContent(), /-old\n\+new/)
+})
+
+test('clock ticks skip ledger discovery; a completion updates the open call without re-covering its neighbours', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(countSearches)
+	await page.evaluate(() => {
+		const patch = { toolName: 'patch', toolCallId: 'edit', args: { path: 'example' }, result: JSON.stringify({ diff: '@@ -1 +1 @@\n-old\n+new' }) }
+		const terminal = { toolName: 'terminal', toolCallId: 'running', args: { command: 'build' } }
+		window.update = (timestamp, result) => window.drawParts([patch, { ...terminal, timestamp, result }])
+		window.update('start')
+		window.parses = 0
+		const parse = JSON.parse
+		JSON.parse = (text, ...rest) => {
+			if (text === patch.result) window.parses++
+			return parse(text, ...rest)
+		}
+	})
+	await page.locator('[data-hl-tool=terminal]').click()
+	await page.locator('.hl-toggle').click()
+	assert.match(await page.locator('.hl-output').innerText(), /Waiting/)
+	await page.evaluate(() => {
+		window.coverageWrites = 0
+		new MutationObserver(records => { window.coverageWrites += records.length }).observe(document.querySelector('main'), { subtree: true, attributeFilter: ['data-hermes-ledger-covered'] })
+		window.searches.reset()
+		window.update('tick')
+	})
+	await page.locator('time[datetime=tick]').waitFor({ state: 'attached' })
+	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+	assert.equal(await page.evaluate(() => window.searches('[data-tool-row]', document.querySelector('main'))), 0)
+	await page.evaluate(() => window.update('end', { exit_code: 0, output: 'finished' }))
+	await page.locator('.hl-output').getByText('finished').waitFor()
+	assert.deepEqual(await page.evaluate(() => [window.parses, window.coverageWrites]), [1, 0])
+})
+
+test('removing a message releases only its own ledger, even when call ids repeat across messages', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.draw(1))
+	await page.locator('[data-hl-tool=terminal]').click()
+	await page.evaluate(() => {
+		const { createRoot, jsx } = window.pluginReact
+		const part = { type: 'tool-call', toolName: 'read_file', toolCallId: 'terminal-0', args: { path: 'a' } }
+		function Entry({ part }) { return jsx('div', { 'data-tool-row': '', children: part.args.path }) }
+		window.other = document.createElement('section')
+		window.other.dataset.slot = 'aui_assistant-message-content'
+		document.body.append(window.other)
+		createRoot(window.other).render(jsx(Entry, { part }))
+	})
+	await page.locator('[data-hl-tool=read_file]').waitFor()
+	// Updating one message should not check connectivity of unrelated tools elsewhere in the chat.
+	await page.evaluate(() => {
+		const row = window.other.querySelector('[data-tool-row]')
+		const connected = Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get
+		window.visits = 0
+		Object.defineProperty(row, 'isConnected', { get() { window.visits++; return connected.call(this) } })
+		window.draw(2)
+	})
+	await page.locator('[aria-label="terminal · 2"]').waitFor()
+	assert.equal(await page.evaluate(() => window.visits), 0)
+	await page.evaluate(() => window.other.remove())
+	await page.waitForFunction(() => !window.other.querySelector('[data-hermes-ledger], [data-hermes-ledger-covered]'))
+	assert.deepEqual(await page.locator('.hl-preview').allTextContents(), ['echo 0', 'echo 1'])
+})
+
+test('preview fading follows text, width and disclosure changes', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		window.resizeCommand = command => window.drawParts([{ timestamp: command, toolName: 'terminal', toolCallId: 'cmd', args: { command } }])
+		document.querySelector('main').style.width = '200px'
+		window.resizeCommand('short')
+	})
+	await page.locator('[data-hl-tool=terminal]').click()
+	const faded = page.locator('.hl-preview[data-overflow]')
+	await page.evaluate(() => window.resizeCommand('very long command '.repeat(5)))
+	await faded.waitFor()
+	await page.locator('.hl-toggle').click()
+	await faded.waitFor({ state: 'detached' })
+	await page.locator('.hl-toggle').click()
+	await faded.waitFor()
+	await page.evaluate(() => { document.querySelector('main').style.width = '1100px' })
+	await faded.waitFor({ state: 'detached' })
+	assert.ok(await page.locator('.hl-preview').isVisible())
+})
+
+test('a live singleton can become a list without losing selection; old digits exit down and new ones enter from above', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => window.draw(1))
+	await page.locator('[data-hl-tool=terminal]').click()
+	await page.locator('.hl-toggle').click()
+	await page.evaluate(() => window.draw(9, 1))
+	await page.locator('[data-hl-file=demo]').waitFor()
+	assert.equal(await page.locator('.hl-output').textContent(), 'out 0')
+	assert.deepEqual(await page.evaluate(() => window.rolls), [['9', 'translateY(-100%)', 'translateY(0)'], ['1', 'translateY(0)', 'translateY(100%)']])
+	await page.evaluate(() => { window.rolls = []; window.draw(10, 2) })
+	await page.locator('[aria-label="terminal · 10"]').waitFor()
+	await page.locator('.hl-old').first().waitFor({ state: 'detached' })
+	assert.equal(await page.locator('[data-hl-file=demo]').textContent(), 'demo×2+2−2')
+	assert.deepEqual(await page.evaluate(() => window.rolls.filter(([, from]) => from === 'translateY(-100%)').map(([value]) => value)), ['0', '2', '2', '1'])
+	await page.evaluate(() => window.disposePlugin())
+	assert.equal(await page.locator('[data-hermes-ledger], [data-hermes-ledger-covered]').count(), 0)
+	assert.equal(await page.locator('[data-tool-row]:visible').count(), 12)
+})
+
+test('a live insertion and a count increase have identical vertical travel, including a new leading digit', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => {
+		window.inspectRolls = []
+		const animate = Element.prototype.animate
+		Element.prototype.animate = function (frames, options) {
+			const anim = animate.call(this, frames, options)
+			if (this.closest('.hl-main')) {
+				anim.pause()
+				window.inspectRolls.push(anim)
+			}
+			return anim
+		}
+		window.drawTools([...Array(9).fill('terminal'), 'hindsight_recall', 'read_file'])
+	})
+	await page.locator('[data-hl-tool=read_file]').waitFor()
+	assert.equal(await page.evaluate(() => window.inspectRolls.length), 0, 'mounting history should be still')
+	await page.evaluate(() => window.drawTools([...Array(9).fill('terminal'), 'hindsight_recall', 'read_file', 'terminal', 'hindsight_reflect', 'memory']))
+	await page.locator('[data-hl-tool=memory]').waitFor()
+	const result = await page.evaluate(() => {
+		const entering = window.inspectRolls.filter(a => a.effect.getKeyframes()[0].transform?.startsWith('translateY(-'))
+		const sample = [0, 40, 100, 160, 200].map(ms => entering.map(a => {
+			a.currentTime = ms
+			const style = getComputedStyle(a.effect.target)
+			return [new DOMMatrix(style.transform === 'none' ? undefined : style.transform).m42, style.opacity]
+		}))
+		return {
+			items: entering.map(a => a.effect.target.closest('[data-hl-tool]').dataset.hlTool).sort(), sample,
+			shift: window.inspectRolls.some(a => a.effect.target.dataset.hlTool === 'read_file' && a.effect.getKeyframes()[0].translate)
+		}
+	})
+	assert.deepEqual(result.items, ['hindsight_reflect', 'memory', 'terminal', 'terminal'])
+	assert.ok(result.shift, 'the read counter should move aside for the inserted action')
+	for (const frame of result.sample) {
+		for (const [y, opacity] of frame) {
+			assert.equal(opacity, '1')
+			assert.ok(Math.abs(y - frame[0][0]) < 0.02, JSON.stringify(frame))
+		}
+	}
+	assert.ok(result.sample[0][0][0] < result.sample[2][0][0] && result.sample[2][0][0] < 0)
+	assert.equal(result.sample.at(-1)[0][0], 0)
+})
+
+test('changing open groups slides in visual order and the latest click wins', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => {
+		window.slides = []
+		const animate = Element.prototype.animate
+		Element.prototype.animate = function (frames, options) {
+			if (this.matches('.hl-panel')) window.slides.push(frames.map(f => f.transform))
+			return animate.call(this, frames, options)
+		}
+		window.drawTools(['read_file', 'hindsight_recall', 'hindsight_reflect', 'terminal'])
+	})
+	const terminal = page.locator('[data-hl-tool=terminal]')
+	const read = page.locator('[data-hl-tool=read_file]')
+	await read.click()
+	assert.deepEqual(await page.evaluate(() => window.slides), [])
+	await page.locator('[data-hl-tool=hindsight_recall]').click()
+	await page.locator('[data-hl-open-family=hindsight]').waitFor()
+	await page.locator('.hl-panel').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
+	assert.deepEqual(await page.evaluate(() => window.slides), [['translateX(0)', 'translateX(-8px)'], ['translateX(10px)', 'translateX(0)']])
+	await page.evaluate(() => {
+		window.slides = []
+		document.querySelector('[data-hl-tool=terminal]').click()
+		document.querySelector('[data-hl-tool=read_file]').click()
+	})
+	await page.locator('[data-hl-operation=read_file]').waitFor()
+	await page.locator('.hl-panel').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
+	assert.equal(await page.evaluate(() => window.slides.at(-1)[0]), 'translateX(-10px)')
+	assert.equal(await terminal.getAttribute('aria-expanded'), 'false')
+	await page.locator('.hl-toggle').click()
+	assert.equal(await page.locator('.hl-output').innerText(), 'ok')
+})
+
+test('reduced motion disables digit and fold animations; unknown native rows restore the original list', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.draw(2))
+	await page.locator('[data-hl-tool=terminal]').click()
+	await page.evaluate(() => window.draw(3))
+	await page.locator('[aria-label="terminal · 3"]').waitFor()
+	assert.deepEqual(await page.evaluate(() => [window.rolls, document.querySelector('.hl-fold').getAnimations().length]), [[], 0])
+	await page.evaluate(() => {
+		const unknown = document.createElement('div')
+		unknown.dataset.toolRow = ''
+		unknown.textContent = 'New Desktop component'
+		document.querySelector('[data-tool-group]').append(unknown)
+	})
+	await page.locator('.hl-ledger').waitFor({ state: 'detached' })
+	assert.equal(await page.locator('[data-tool-row]:visible').count(), 4)
+})
+
+test('use confirmed hunks, not requested edits, and never invent a count for missing or incomplete diffs', async t => {
+	const page = await fixture(t)
+	const result = await page.evaluate(() => {
+		const { ledgerCall, ledgerSummary } = window.pluginExports
+		const changes = [
+			{ toolName: 'patch', result: { files_modified: ['demo'], diff: '--- a/demo\n+++ b/demo\n@@ -1 +1 @@\n--- header\n+++ header\n@@ -8,0 +9 @@\n+extra' } },
+			{ toolName: 'patch', args: { path: 'demo' }, toolResultMetadata: { inline_diff: '@@ -2 +2,0 @@\n-extra' } },
+			{ toolName: 'patch', result: { success: false, files_modified: ['failed'] } },
+			{ toolName: 'patch', result: { success: true, files_modified: ['short'], diff: '@@ -1,3 +1 @@\n-deleted' } },
+			{ toolName: 'write_file', args: { path: 'unknown', content: 'not a diff' }, result: { verified: true } },
+			{ toolName: 'write_file', result: { verified: true, files_modified: ['/root/notes'] }, toolResultMetadata: { inline_diff: '  ┊ review diff\n\x1b[34ma/notes → b/notes\x1b[0m\n@@ -0,0 +1 @@\n+hello' } },
+			{ toolName: 'patch', result: { files_modified: ['created', 'removed'], diff: '--- /dev/null\n+++ b/created\n+one\n+two\n--- a/removed\n+++ /dev/null\n@@ -1 +0,0 @@\n-old' } },
+			{ toolName: 'tool_call', args: { calls: [{ name: 'process_manage', arguments: { action: 'poll' } }] } }
+		]
+		const { files, groups, attempts } = ledgerSummary(changes.map(ledgerCall))
+		return [[...files.values()].map(f => [f.path, f.edits.length, f.unknown ? '?' : [f.plus, f.minus]]), [...groups.keys()], attempts.get('failed').map(c => c.name)]
+	})
+	assert.deepEqual(result, [[['demo', 2, [2, 2]], ['short', 1, '?'], ['unknown', 1, '?'], ['/root/notes', 1, [1, 0]], ['created', 1, [2, 0]], ['removed', 1, [0, 1]]], ['process_manage'], ['patch']])
+})

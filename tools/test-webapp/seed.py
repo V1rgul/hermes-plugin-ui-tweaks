@@ -40,7 +40,7 @@ def append(sid, role, *, content, tool_calls=(), **fields):
 	store.messages.append(sid, NewMessage(role=role, content=content, tool_calls=tuple(tool_calls), **fields))
 
 
-suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches")
+suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger")
 for suffix in suffixes:
 	sid = SessionId(f"ui-tweaks-example-{suffix}")
 	if store.sessions.get(sid) is not None:
@@ -48,6 +48,25 @@ for suffix in suffixes:
 	# A bare "local" row lacks a canonical route and cannot resume; Desktop history is natively adoptable.
 	store.sessions.create(NewSession(session_id=sid, source="desktop", cwd=str(WORKSPACE), profile_name="default"))
 	store.sessions.set_title(sid, f"UI Tweaks — {suffix} (invented)")
+	if suffix == "ledger":
+		append(sid, "user", content="Inspect the invented activity ledger.")
+		calls = [
+			("terminal", {"command": "printf 'ledger command' " + "--sample " * 24}, {"output": "Invented console output", "exit_code": 0}),
+			("terminal", {"command": "false"}, {"exit_code": 7, "output": "Invented failure"}),
+			("hindsight_reflect", {"query": "What changed in the example?"}, {"result": "**First answer** with `code`."}),
+			("hindsight_reflect", {"query": "What else?"}, {"result": "*Second answer*"}),
+			("skill_view", {"name": "invented"}, {"content": "---\nname: invented\n---\n# Skill body\n\n**Example only**"}),
+			("process_manage", {"action": "poll", "session_id": "proc_demo"}, {"session_id": "proc_demo", "status": "exited", "exit_code": 0, "pid": 42, "output_preview": "Invented process output", "command": "echo demo"}),
+			("execute_code", {"code": "print(42)"}, {"output": "42", "exit_code": 0}),
+			("patch", {"path": "source.ts"}, {"success": True, "files_modified": ["source.ts"], "diff": "--- a/source.ts\n+++ b/source.ts\n@@ -1 +1,2 @@\n-const x = 1\n+const y = 2\n+const z = 3\n"}),
+			("patch", {"patch": "invented"}, {"success": True, "files_modified": ["source.ts", "test/source.ts"], "diff": "--- a/source.ts\n+++ b/source.ts\n@@ -1,2 +1 @@\n-const y = 2\n-const z = 3\n+const sum = 5\n--- a/test/source.ts\n+++ b/test/source.ts\n@@ -0,0 +1 @@\n+assert(sum === 5)\n"}),
+			("patch", {"path": "ignored.ts"}, {"success": False, "error": "Invented rejected edit"}),
+		]
+		append(sid, "assistant", content="", tool_calls=[{"id": f"ledger-{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}} for i, (name, args, _) in enumerate(calls)])
+		for i, (name, _, result) in enumerate(calls):
+			append(sid, "tool", content=json.dumps(result), tool_name=name, tool_call_id=f"ledger-{i}")
+		append(sid, "assistant", content="Invented ledger data. No tools were executed.")
+		continue
 	if suffix == "batches":
 		# Each model reply is stored with its own time, which Desktop gives every call it requested. Text-less replies render as one run of rows, so only those times tell the batches apart; a thought before the last batch ends the run. Explicit times a second apart keep the batches distinct.
 		start = time.time() - 600

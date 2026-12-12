@@ -160,9 +160,15 @@ test('a turn that ends showing duplicates is rebuilt once from the server, witho
 	} finally { await page.close() }
 })
 
-test('tool rows and thinking blocks repeated by design do not trigger a resync', async () => {
+test('repeated native tools, expanded ledger output and thoughts do not trigger a resync', async () => {
 	const page = await fixture({ blocks: turn })
 	try {
+		await page.evaluate(() => {
+			const content = window.chat('main').querySelector('[data-slot="aui_assistant-message-content"]')
+			const output = `<div data-hermes-ledger><pre>${'identical console output '.repeat(12)}</pre><div class="aui-md"><p>${'identical answer '.repeat(16)}</p></div></div>`
+			content.insertAdjacentHTML('beforeend', output + '<p>Next step</p>' + output)
+		})
+		assert.equal(await duplicated(page), false)
 		await endTurn(page)
 		await settle(page)
 		assert.deepEqual(await page.evaluate(() => window.gaps), [])

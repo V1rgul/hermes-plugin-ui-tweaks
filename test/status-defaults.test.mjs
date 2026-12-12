@@ -171,7 +171,7 @@ test('the new switch is independent, applies live, persists false, and does not 
 		assert.equal(await page.getByRole('switch', { name: label }).getAttribute('aria-checked'), 'false')
 		await page.getByRole('switch', { name: label }).click()
 		await expanded(page, false)
-		for (const name of ['Lists: expand by default', 'File edits: fold diffs by default']) assert.equal(await page.getByRole('switch', { name, exact: true }).getAttribute('aria-checked'), 'true')
+		for (const name of ['Output and diffs: taller boxes', 'File edits: fold diffs by default']) assert.equal(await page.getByRole('switch', { name, exact: true }).getAttribute('aria-checked'), 'true')
 		await page.getByRole('switch', { name: label }).click()
 		await expanded(page, false)
 		assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).foldStatusStack, preferenceKey), false)

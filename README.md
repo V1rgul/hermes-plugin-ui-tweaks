@@ -4,7 +4,7 @@ A small plugin for Hermes Desktop presentation preferences.
 
 ## Settings
 
-Open **Settings → Plugins → Hermes UI Tweaks**. All switches are enabled by default. Each group is a box under an icon heading: Desktop's own settings card in the redesigned shell, a bordered box in the classic one, with each switch beside its full-width description.
+Open **Settings → Plugins → Hermes UI Tweaks**. The default layout is **Ledger**. All switches are enabled by default. Each group is a box under an icon heading: Desktop's own settings card in the redesigned shell, a bordered box in the classic one, with each switch beside its full-width description.
 
 ### Conversation
 
@@ -16,9 +16,11 @@ Open **Settings → Plugins → Hermes UI Tweaks**. All switches are enabled by 
 
 ### Tool calls
 
-- **Lists: foldable trees** — Use the minus box to fold a tree into one “N tool calls” line, and the plus box to reopen it. With Hermes timestamps on, each batch the model requests together gets its own tree, even when the calls run one after another. A call requested alone stays a plain row. If the live steps or timestamps are unavailable, adjacent calls share a tree. Finished trees remember fold choices across reloads.
+- **Layout and icons** — **Tree** and **Ledger** share custom tool and service icons. **Off** keeps Desktop’s original rows and icons. Only the selected layout’s options appear.
+  - **Ledger** — Consecutive tool calls share a compact line until a message, thought or card intervenes. Each service has one monochrome logo before its action counters. Wider gaps separate groups, including standalone tools. Only the file list has a divider. Hover over an action for its tool name and count. Select a service logo or any of its counters to see all its calls in order, then a call to open its input and output in place. Select a file to see its individual edits. Patches and writes appear only on the file side. Failed edits remain inspectable without adding a changed file. Green additions and red deletions add up the recorded edits, not the net Git diff. A `?` marks missing line counts. Unreported changes, such as writes inside shell commands, cannot be counted. New items roll down just like changing digits. Switching groups slides the open list sideways. All animations respect reduced motion. Use `{}` for raw data or `↳` for Desktop’s own rows.
+  - **Tree** — Use the minus box to fold a tree into one “N tool calls” line, and the plus box to reopen it. With Hermes timestamps on, each batch the model requests together gets its own tree, even when the calls run one after another. A call requested alone stays a plain row. If the live steps or timestamps are unavailable, adjacent calls share a tree. Finished trees remember fold choices across reloads.
 - **Hermes timestamps** (status) — Trees need Hermes timestamps to split batches, and Desktop has no settings row for them. Green when they are on, orange when they are off, in which case trees only group adjacent calls. Next to **Turn them on**, the command to run on the Hermes host, `hermes config set display.timestamps true` (it sets `display.timestamps` in that profile’s `config.yaml`), sits in a read-only field you can select from, with a clipboard button inside it that copies it. **Prompt the agent to run it** takes you back to your chat with a one-line prompt asking the agent to run it, for you to read and send. Desktop applies the change when you open a new chat.
-- **Lists: expand by default** — Trees start unfolded, without opening every call’s input/output details.
+- **Tree: expand by default** — Trees start unfolded, without opening every call’s input/output details.
 - **File edits: fold diffs by default** — Keep patches and file-edit diffs closed until you open them. Leave Hermes “Hide code diffs” off to keep them reopenable.
 - **Output and diffs: taller boxes** — Opened calls and file-edit diffs show up to three times more lines before scrolling, within the window height. Short results keep their size.
 - **Rows: compact** — Tool calls run one text size smaller, without gaps between them. Opened results keep their size. **Always on.**
