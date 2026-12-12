@@ -339,11 +339,10 @@ ${scope} [data-slot="tool-block"][data-delegate-card] {
 }
 `
 
-const toolList = `${scope} [data-tool-group] > [data-tool-summary] ~ div:not([data-tool-ticker]):has(> [data-tool-row])`
+const toolList = `${scope} [data-tool-group] > [data-tool-summary] ~ div:not([data-tool-ticker])`
 const toolTicker = `${scope} [data-tool-group] > [data-tool-summary] ~ [data-tool-ticker]`
 
-const toolBlock = `${scope} > :is([data-tool-row], [data-tool-group])`
-
+// Keep a concrete attribute at the end of row/group selectors so Chromium can skip unrelated elements during style recalculation.
 // Keep connectors inside each row's clipping boundary; a gapless list joins their vertical strokes.
 // The last branch stops at its header, even when its result is open.
 // Tool lines run one native step smaller (11→10px text, 18→16px lines at 100% chat text scale) and touch each other, so a run of calls and the cards around it read as one tree. Overriding the native tokens rather than sizes keeps the ticker window, reel stride and connector midpoints on one value; the message captures the native values so opened results get them back. Hermes 1.0's redesigned shell sets its own size on every closed row of a chat list, which outranks the list's tokens, so those rows take the reduced tokens themselves.
@@ -352,7 +351,8 @@ ${scope} {
 	--hermes-ui-tweaks-tool-font-size: var(--conversation-tool-font-size);
 	--hermes-ui-tweaks-line-height: var(--conversation-line-height);
 }
-${toolBlock} {
+${scope} > [data-tool-row],
+${scope} > [data-tool-group] {
 	--conversation-tool-font-size: calc(var(--hermes-ui-tweaks-tool-font-size) * 10 / 11);
 	--conversation-line-height: calc(var(--hermes-ui-tweaks-line-height) * 8 / 9);
 }
@@ -369,7 +369,7 @@ ${scope} [data-tool-group] {
 	--tool-row-gap: 0;
 	row-gap: 0 !important;
 }
-${toolList} {
+${toolList}:has(> [data-tool-row]) {
 	row-gap: 0 !important;
 }
 ${toolList} > [data-tool-row],
@@ -410,10 +410,12 @@ ${toolTicker}::before {
 	border-inline-start-width: 1px;
 	border-block-end-width: 1px;
 }
-${scope} > :is([data-tool-row], [data-tool-group]) + :is([data-tool-row], [data-tool-group]) {
+${scope} > :is([data-tool-row], [data-tool-group]) + [data-tool-row],
+${scope} > :is([data-tool-row], [data-tool-group]) + [data-tool-group] {
 	margin-block-start: 0 !important;
 }
-${scope} > :is([data-tool-row], [data-tool-group]):has(+ :is([data-tool-row], [data-tool-group])) {
+${scope} > [data-tool-row]:has(+ :is([data-tool-row], [data-tool-group])),
+${scope} > [data-tool-group]:has(+ :is([data-tool-row], [data-tool-group])) {
 	margin-block-end: 0 !important;
 }
 `
@@ -469,8 +471,8 @@ ${scope} [data-conversation-scaffold] button + span:has(> ${stamp}, > span > ${s
 
 // An open list's calls already say what the summary line summarizes. Draw its native toggle as a small box at the top of the rail instead (minus when open, plus when folded), so the button, its accessible name and the native state stay Hermes's own.
 const runSummary = `${scope} [data-tool-group] > [data-tool-summary]`
-const openRun = `${scope} [data-tool-group]:has(> [data-tool-summary] button[aria-expanded="true"])`
-const foldedRun = `${scope} [data-tool-group]:has(> [data-tool-summary] button[aria-expanded="false"])`
+// Test expansion on the summary alone. A group-wide :has() invalidates the whole list when any individual call opens.
+const openSummary = `${runSummary}:has(button[aria-expanded="true"])`
 const toggleBox = 'var(--hermes-ui-tweaks-toggle)'
 export const treeToggleStyles = `
 ${scope} [data-tool-group] {
@@ -491,15 +493,15 @@ ${runSummary} button[aria-expanded]::before {
 	border-radius: 2px;
 	background: linear-gradient(currentColor, currentColor) center / 5px 1px no-repeat;
 }
-${foldedRun} > [data-tool-summary] button[aria-expanded] {
+${runSummary} button[aria-expanded="false"] {
 	padding-inline-start: 1rem;
 }
-${foldedRun} > [data-tool-summary] button[aria-expanded]::before {
+${runSummary} button[aria-expanded="false"]::before {
 	background:
 		linear-gradient(currentColor, currentColor) center / 5px 1px no-repeat,
 		linear-gradient(currentColor, currentColor) center / 1px 5px no-repeat;
 }
-${foldedRun}:has(> [data-tool-ticker]) > [data-tool-summary] button[aria-expanded]::after {
+${runSummary}:has(~ [data-tool-ticker]) button[aria-expanded="false"]::after {
 	content: '';
 	position: absolute;
 	inset-inline-start: 0.375rem;
@@ -507,19 +509,19 @@ ${foldedRun}:has(> [data-tool-ticker]) > [data-tool-summary] button[aria-expande
 	border-inline-start: 1px solid var(--ui-text-quaternary, var(--ui-text-tertiary, currentColor));
 	pointer-events: none;
 }
-${openRun} > [data-tool-summary] {
+${openSummary} {
 	position: relative;
 	z-index: 1;
 	block-size: 0;
 	overflow: visible;
 }
-${openRun} > [data-tool-summary] > * {
+${openSummary} > * {
 	pointer-events: none;
 }
-${openRun} > [data-tool-summary] > * > :not(button) {
+${openSummary} > * > :not(button) {
 	visibility: hidden;
 }
-${openRun} > [data-tool-summary] button[aria-expanded] {
+${runSummary} button[aria-expanded="true"] {
 	position: absolute;
 	inset-block-start: 0;
 	inset-inline-start: 0;
@@ -528,7 +530,7 @@ ${openRun} > [data-tool-summary] button[aria-expanded] {
 	block-size: var(--conversation-line-height);
 	pointer-events: auto;
 }
-${openRun} > [data-tool-summary] button[aria-expanded] > * {
+${runSummary} button[aria-expanded="true"] > * {
 	position: absolute;
 	inline-size: 1px;
 	block-size: 1px;
@@ -536,10 +538,10 @@ ${openRun} > [data-tool-summary] button[aria-expanded] > * {
 	clip-path: inset(50%);
 	white-space: nowrap;
 }
-${openRun} > div:not([data-tool-ticker]) > [data-tool-row]:first-child::before {
+${openSummary} ~ div:not([data-tool-ticker]) > [data-tool-row]:first-child::before {
 	inset-block-start: calc(var(--conversation-line-height) / 2 + ${toggleBox} / 2);
 }
-${openRun} > div:not([data-tool-ticker]) > [data-tool-row]:first-child::after {
+${openSummary} ~ div:not([data-tool-ticker]) > [data-tool-row]:first-child::after {
 	inset-inline-start: calc(0.375rem + 0.5px + ${toggleBox} / 2);
 	inline-size: calc(0.5rem - 0.5px - ${toggleBox} / 2);
 }
@@ -702,17 +704,23 @@ function startTime(row) {
 
 // The chat's own call rows: not those of a list with a native summary line (older Hermes, or a record shown outside a chat), which the summary restyle above serves, nor a card's records, a live ticker's reel, rows folded under an approval or rows nested in another row.
 function chatRows(content) {
-	return Array.from(content.querySelectorAll('[data-tool-row]')).filter(row =>
-		row.closest(scope) === content
-		&& !row.closest('[inert], [aria-hidden="true"], [data-tool-summarized], [data-tool-records], [data-tool-ticker]')
-		&& !row.parentElement.closest('[data-tool-row]')
-		&& !row.closest('[data-tool-group]')?.querySelector(':scope > [data-tool-summary]'))
+	const rows = []
+	let group, summary
+	for (const row of content.querySelectorAll('[data-tool-row]')) {
+		if (row.closest(scope) !== content || row.closest('[inert], [aria-hidden="true"], [data-tool-summarized], [data-tool-records], [data-tool-ticker]') || row.parentElement.closest('[data-tool-row]')) continue
+		// A list without a native summary used to search its entire subtree for every row in the list.
+		const parent = row.closest('[data-tool-group]')
+		if (parent !== group) {
+			group = parent
+			summary = group?.querySelector(':scope > [data-tool-summary]')
+		}
+		if (!summary) rows.push(row)
+	}
+	return rows
 }
 
 // Rows sit in a list or stand alone as cards; either way their block is a child of the message content. Two rows are adjacent when they share a block or only boxless elements separate theirs, so text, a thought or another card ends the run.
 function runsOf(content, rows) {
-	const children = Array.from(content.children)
-	const position = new Map(children.map((child, index) => [child, index]))
 	const blockOf = row => {
 		let node = row
 		while (node.parentElement !== content) node = node.parentElement
@@ -724,8 +732,8 @@ function runsOf(content, rows) {
 		const block = blockOf(row)
 		let adjacent = previous !== null
 		if (adjacent && block !== previous) {
-			for (let index = position.get(previous) + 1; index < position.get(block); index += 1) {
-				if (children[index].getClientRects().length) { adjacent = false; break }
+			for (let between = previous.nextElementSibling; between && between !== block; between = between.nextElementSibling) {
+				if (between.getClientRects().length) { adjacent = false; break }
 			}
 		}
 		if (adjacent) runs.at(-1).push(row)
@@ -779,7 +787,7 @@ function liveToolBatches() {
 	const events = ['message.start', 'agent.step', 'tool.start', 'message.complete', 'session.replay_gap']
 	const off = events.map(type => host.onEvent?.(type, receive))
 
-	function forContent(content, rows) {
+	function forContent(content, rows, starts) {
 		if (!turns.size || !rows.length) return null
 		const anchor = content.closest('[data-chat-surface]')?.dataset.sessionAnchor
 		const state = host.state
@@ -791,7 +799,7 @@ function liveToolBatches() {
 		const calls = turns.get(key(owner.connectionId, owner.profile, session))?.calls
 		if (!calls?.length) return null
 		// An exact ordered match disambiguates two calls on opposite sides of a step that share a millisecond. Rows omit IDs, so a partial view must also account for hidden calls.
-		const times = rows.map(row => Date.parse(startTime(row)))
+		const times = rows.map(row => Date.parse(starts.get(row)))
 		const complete = calls.length === rows.length && calls.every(({ start, end }, i) => start <= times[i] && times[i] <= end)
 		let index = 0
 		let latest = 0
@@ -827,7 +835,10 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	// Fold choices keyed by a tree's first start time survive remounts and reloads; trees without a time remember theirs while their first row stays mounted.
 	const choices = new Map(saved && typeof saved === 'object' && !Array.isArray(saved) ? Object.entries(saved).filter(([, open]) => typeof open === 'boolean') : [])
 	const rowChoices = new WeakMap()
+	const members = new WeakMap()
+	const starts = new WeakMap()
 	const dirty = new Set()
+	let focusChanged = false
 	let frameId = null
 	let disposed = false
 
@@ -847,12 +858,16 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 		const content = first?.closest(scope)
 		if (!content || first.dataset.hermesTree !== 'first') return
 		event.stopPropagation()
-		remember(head.dataset.hermesTreeKey || null, first, button.getAttribute('aria-expanded') !== 'true')
-		layout(content)
-		observer.takeRecords()
+		const open = button.getAttribute('aria-expanded') !== 'true'
+		remember(head.dataset.hermesTreeKey || null, first, open)
+		// Toggle the already drawn tree synchronously. A pending structural change still gets its normal layout before paint.
+		const rows = members.get(head)
+		if (!rows) { layout(content); return }
+		button.setAttribute('aria-expanded', String(open))
+		for (const row of rows) if (content.contains(row)) row.toggleAttribute('data-hermes-tree-folded', !open)
 	}
 
-	function headFor(first, count, open, key) {
+	function headFor(first, rows, open, key) {
 		let head = first.querySelector(`:scope > ${treeHead}`)
 		if (!head) {
 			head = doc.createElement('span')
@@ -865,7 +880,8 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 		// Last, so the native header stays the row's first child for Hermes's own rules.
 		if (first.lastElementChild !== head) first.append(head)
 		const button = head.firstElementChild
-		const label = `${count} tool calls`
+		members.set(head, rows)
+		const label = `${rows.length} tool calls`
 		if (button.firstElementChild.textContent !== label) button.firstElementChild.textContent = label
 		if (button.getAttribute('aria-expanded') !== String(open)) button.setAttribute('aria-expanded', String(open))
 		if (head.dataset.hermesTreeKey !== (key || '')) head.dataset.hermesTreeKey = key || ''
@@ -892,11 +908,12 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 			const settled = !message.querySelector(streamingMarker)
 			const rows = chatRows(content)
 			// Between two bubbles there may be no streaming marker at all. A matching admission still owns these live rows until message.complete.
-			const steps = live.forContent(content, rows)
-			if (rows.length) drawnTimestamps.set(rows.some(row => startTime(row) !== null))
+			for (const row of rows) starts.set(row, startTime(row))
+			const steps = live.forContent(content, rows, starts)
+			if (rows.length) drawnTimestamps.set(rows.some(row => starts.get(row) !== null))
 			for (const run of runsOf(content, rows)) {
 				const byStep = steps && run.every(row => steps.has(row))
-				const batches = byStep ? run.map(row => steps.get(row)) : settled ? run.map(startTime) : null
+				const batches = byStep ? run.map(row => steps.get(row)) : settled ? run.map(row => starts.get(row)) : null
 				const grouped = batches?.every(Boolean)
 				const trees = []
 				run.forEach((row, index) => {
@@ -906,7 +923,7 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 				for (const rows of trees) {
 					if (rows.length < 2) continue
 					const first = rows[0]
-					const start = startTime(first)
+					const start = starts.get(first)
 					// Live starts can coincide across trees and change on hydration. Keep those folds on their own mounted rows, not in history's timestamp store.
 					const key = start && !byStep ? `${grouped ? 'batch' : 'run'}:${start}` : null
 					const open = (key ? choices.get(key) : rowChoices.get(first)) ?? getPreferences().expandToolCalls
@@ -914,7 +931,7 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 						marked.add(row)
 						mark(row, index === 0 ? 'first' : index === rows.length - 1 ? 'last' : 'middle', !open)
 					})
-					headFor(first, rows.length, open, key)
+					headFor(first, rows, open, key)
 				}
 			}
 		}
@@ -925,6 +942,10 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	function flush() {
 		frameId = null
 		if (disposed) return
+		if (focusChanged) {
+			focusChanged = false
+			for (const marker of doc.querySelectorAll(streamingMarker)) queueTurn(marker)
+		}
 		for (const content of dirty) if (content.isConnected) layout(content)
 		dirty.clear()
 		// Only this flush's own head insertions are pending here; native commits run in other tasks.
@@ -932,7 +953,7 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	}
 
 	function schedule() {
-		if (frameId === null && dirty.size) frameId = win.requestAnimationFrame(flush)
+		if (frameId === null && (dirty.size || focusChanged)) frameId = win.requestAnimationFrame(flush)
 	}
 
 	function queueTurn(marker) {
@@ -942,11 +963,13 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 
 	function navigate() {
 		if (!host.onEvent || !getPreferences().treeToggle) return
-		for (const marker of doc.querySelectorAll(streamingMarker)) queueTurn(marker)
+		// Several ownership atoms change together on a single click. Resolve them once, after focus has settled.
+		focusChanged = true
 		schedule()
 	}
 
 	const observer = new win.MutationObserver(records => {
+		if (!getPreferences().treeToggle) return
 		for (const record of records) {
 			const target = record.target.nodeType === 1 ? record.target : record.target.parentElement
 			if (!target) continue
@@ -956,9 +979,15 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 				continue
 			}
 			// Streaming prose and thoughts change no run; a block they add or remove is a mutation of the content itself.
-			if (target.closest('.aui-md, [data-slot^="aui_thinking"]')) continue
+			if (target.closest('.aui-md, [data-slot^="aui_thinking"], [data-slot="composer-rich-input"]')) continue
 			const content = target.closest(scope)
 			if (content) {
+				if (dirty.has(content)) continue
+				// Results, elapsed time and the end timestamp change within a row, not its membership. Re-read only that row's start, and repair a head removed by a native remount.
+				const row = target.closest('[data-tool-row]')
+				if (row && starts.get(row) === startTime(row)) {
+					if (target !== row || row.dataset.hermesTree !== 'first' || row.querySelector(`:scope > ${treeHead}`)) continue
+				}
 				dirty.add(content)
 				continue
 			}
@@ -1006,7 +1035,8 @@ ${toolDetail} .max-h-20 {
 ${toolDetail} .max-h-56 {
 	max-height: min(42rem, 70vh) !important;
 }
-${toolDetail} :is([data-slot="file-diff-panel"], [data-slot="diff-lines"]) {
+${toolDetail} [data-slot="file-diff-panel"],
+${toolDetail} [data-slot="diff-lines"] {
 	max-height: min(36rem, 70vh) !important;
 }
 `
@@ -1042,6 +1072,11 @@ function storageReader(win, key, fallback, normalize) {
 		}
 		return snapshot
 	}
+}
+
+// Draft edits are inside the rich input, never in the disclosure controls beside it.
+function editingDraft(target) {
+	return (target.nodeType === 1 ? target : target.parentElement)?.closest('[data-slot="composer-rich-input"]')
 }
 
 // One mutation delivery can report a subtree and nodes inside it: search each covered subtree once.
@@ -1171,6 +1206,7 @@ export function installToolDefaults(doc = document, getPreferences = () => defau
 		if (query) {
 			const roots = new Set()
 			for (const record of records) {
+				if (editingDraft(record.target)) continue
 				queueOwner(record.target)
 				if (record.attributeName === 'inert' || record.attributeName === 'aria-hidden') roots.add(record.target)
 				for (const node of record.addedNodes) roots.add(node)
@@ -1313,6 +1349,8 @@ export function installDuplicateResync({ doc = document, host, getPreferences = 
 		return batch.get(surface)
 	}
 	const emit = () => { if (!disposed) analysing(() => listeners.forEach(listener => listener())) }
+	// Busy and focus signals must update the buttons immediately, but do not require a transcript walk on the input event's stack.
+	const emitState = () => { if (!disposed) listeners.forEach(listener => listener(false)) }
 
 	// The primary chat shows the active session. A split tile names only its stored session; its runtime id is
 	// known while the tile has focus, which clicking inside it gives.
@@ -1324,12 +1362,12 @@ export function installDuplicateResync({ doc = document, host, getPreferences = 
 		return host.state.focusedSessionId?.get() ?? null
 	}
 
-	function viewOf(el) {
+	function viewOf(el, knownDuplicates) {
 		const surface = el?.closest('[data-chat-surface]')
 		const id = sessionOf(surface)
 		const working = busy(id)
 		// Mid-turn paint is transient by nature; only a settled chat is judged.
-		return { running: Boolean(running && running === id), busy: working, duplicates: !working && Boolean(duplicateIn(surface)) }
+		return { running: Boolean(running && running === id), busy: working, duplicates: !working && (knownDuplicates ?? Boolean(duplicateIn(surface))) }
 	}
 
 	async function resync(manual, id, surface) {
@@ -1339,7 +1377,7 @@ export function installDuplicateResync({ doc = document, host, getPreferences = 
 			return
 		}
 		running = id
-		emit()
+		emitState()
 		const started = Date.now()
 		// Disposal, or the chat switching away during an await, ends the resync without dispatching or reporting.
 		const current = () => !disposed && sessionOf(surface) === id
@@ -1406,15 +1444,28 @@ export function installDuplicateResync({ doc = document, host, getPreferences = 
 
 	// The post-turn refresh lands after busy clears: check once it has settled, for any session (the primary chat
 	// or a tile), and after a session switch hydrates.
-	let lastBusy = { ...host.state.busyBySession.get() }
+	let focusCheck = null
+	function focusChanged() {
+		emitState()
+		if (focusCheck !== null || !listeners.size) return
+		const checkFocus = () => {
+			focusCheck = null
+			emit()
+		}
+		focusCheck = win.requestIdleCallback ? win.requestIdleCallback(checkFocus, { timeout: settle }) : win.setTimeout(checkFocus, 0)
+	}
+	// Desktop publishes a new busy map even when only the streaming text changed.
+	let lastBusy = host.state.busyBySession.get()
 	const unlisten = [
 		host.state.busyBySession.listen(next => {
-			if (Object.keys(lastBusy).some(id => lastBusy[id] && !next?.[id])) schedule()
-			lastBusy = { ...next }
-			emit()
+			let changed = false
+			for (const id in lastBusy) if (lastBusy[id] && !next?.[id]) { schedule(); changed = true; break }
+			if (!changed) for (const id in next) if (next[id] && !lastBusy?.[id]) { changed = true; break }
+			lastBusy = next
+			if (changed) emitState()
 		}),
 		host.state.activeSessionId.listen(() => schedule(settle * 2)),
-		...[host.state.focusedSessionId, host.state.focusedStoredSessionId].filter(Boolean).map(atom => atom.listen(emit))
+		...[host.state.focusedSessionId, host.state.focusedStoredSessionId].filter(Boolean).map(atom => atom.listen(focusChanged))
 	]
 	schedule()
 
@@ -1440,6 +1491,10 @@ export function installDuplicateResync({ doc = document, host, getPreferences = 
 			listeners.clear()
 			unlisten.forEach(stop => stop())
 			if (checkTimer !== null) win.clearTimeout(checkTimer)
+			if (focusCheck !== null) {
+				if (win.requestIdleCallback) win.cancelIdleCallback(focusCheck)
+				else win.clearTimeout(focusCheck)
+			}
 			// Settle every pending wait: an in-flight resync then ends without dispatching or notifying.
 			for (const [timer, done] of timers) {
 				win.clearTimeout(timer)
@@ -1497,9 +1552,9 @@ function ResyncButton({ controller }) {
 	const [view, setView] = useState({ running: false, busy: false, duplicates: false })
 	useEffect(() => {
 		let last = null
-		const update = () => {
+		const update = (scan = true) => {
 			if (!ref.current) return
-			const next = controller.viewOf(ref.current)
+			const next = controller.viewOf(ref.current, scan ? undefined : last?.duplicates)
 			// Most notifications change nothing for this chat: skip the re-render.
 			if (last && last.running === next.running && last.busy === next.busy && last.duplicates === next.duplicates) return
 			last = next
@@ -1593,6 +1648,7 @@ export function installPromptTextDefaults(doc = document, getPreferences = () =>
 		if (query) {
 			const roots = new Set()
 			for (const record of records) {
+				if (editingDraft(record.target)) continue
 				if (record.target.matches?.(query)) candidates.add(record.target)
 				if (record.attributeName === 'inert' || record.attributeName === 'aria-hidden') roots.add(record.target)
 				for (const node of record.addedNodes) roots.add(node)
@@ -1708,9 +1764,13 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 
 	// Background-process and subagent results wait in the queue as automatic turns while a turn runs. Desktop stores them as server rows offering no edit or steer (`serverControls` empty) and carrying the gateway's bracketed notice ("[IMPORTANT: Background process …", "[ASYNC DELEGATION …"). Every other entry is a prompt; one with attachments offers no controls either, so the text decides.
 	const isPrompt = entry => !entry?.serverStatus || entry.serverControls?.length > 0 || !String(entry.text ?? '').trimStart().startsWith('[')
-	const queueStore = storageReader(win, queueStoreKey, '{}', store => store && typeof store === 'object' && !Array.isArray(store) ? store : {})
-	// Per session key, the stored text of its queue when last examined: tells which queue a header change came from.
-	let examinedQueues = {}
+	// Retain comparison text only for queues still in Desktop's store, not every session ever opened in this window.
+	const examinedQueues = new Map()
+	const queueStore = storageReader(win, queueStoreKey, '{}', value => {
+		const store = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+		for (const key of examinedQueues.keys()) if (!store[key]?.length) examinedQueues.delete(key)
+		return store
+	})
 	let examining = null
 
 	// The session key Desktop gives this composer's queue, when the DOM names it: a split tile's anchor, else the primary chat's route. After a compression Desktop keys the queue by the lineage root instead, which the DOM does not name.
@@ -1725,19 +1785,18 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 	// The rows render only in an open list, but Desktop stores every composer's queue under the session key that also scopes its drawer. Without the composer's own key, the header's count keeps queues of that length, a folded drawer's key is among Hermes's folded ones, and a queue whose stored text just changed is the one the header reports. Returns the prompts' text, null without prompts, or undefined when no stored queue matches (storage denied or out of step).
 	function queuedPrompts(button, header) {
 		const store = queueStore()
-		examining ??= {}
+		examining ??= new Map()
 		const own = ownQueueKey(button)
 		const count = Number(header.match(/\d+/)?.[0])
 		let keys = Object.keys(store).filter(key => Array.isArray(store[key]) && store[key].length > 0 && (!Number.isInteger(count) || store[key].length === count))
 		const narrow = subset => { if (subset.length) keys = subset }
 		narrow(keys.filter(key => key === own))
-		if (button.getAttribute('aria-expanded') === 'false') {
+		if (keys.length > 1 && button.getAttribute('aria-expanded') === 'false') {
 			const folded = new Set(nativeDrawers().map(drawer => { try { return JSON.parse(drawer)[3] } catch { return null } }))
 			narrow(keys.filter(key => folded.has(key)))
 		}
-		const texts = Object.fromEntries(keys.map(key => [key, JSON.stringify(store[key])]))
-		narrow(keys.filter(key => texts[key] !== examinedQueues[key]))
-		Object.assign(examining, texts)
+		for (const key of keys) examining.set(key, JSON.stringify(store[key]))
+		narrow(keys.filter(key => examining.get(key) !== examinedQueues.get(key)))
 		if (!keys.length) return undefined
 		const prompts = keys.flatMap(key => store[key].filter(isPrompt).map(entry => String(entry.displayText ?? entry.text ?? '')))
 		return prompts.length ? JSON.stringify(prompts) : null
@@ -1770,7 +1829,7 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 				queues.set(button, { queue, text, expand: true, prompts })
 				if (prompts) continue
 				// Only automatic notices wait: status folding applies as to an empty queue.
-			} else queues.delete(button)
+			} else if (queues.delete(button)) queueStore()
 			if (queueOpened.has(button)) { queueOpened.delete(button); initialized.delete(button) }
 			if (!preferences.foldStatusStack || initialized.has(button)) continue
 			initialized.add(button)
@@ -1782,7 +1841,10 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 		}
 		candidates.clear()
 		// Every grip in one delivery compares against the same earlier reading.
-		if (examining) { examinedQueues = { ...examinedQueues, ...examining }; examining = null }
+		if (examining) {
+			for (const [key, text] of examining) examinedQueues.set(key, text)
+			examining = null
+		}
 	}
 
 	function onClick(event) {
@@ -1834,6 +1896,7 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 			const docks = new Set()
 			const roots = new Set()
 			for (const record of records) {
+				if (editingDraft(record.target)) continue
 				queueOwner(record.target, docks)
 				if (record.target.matches?.(selector)) candidates.add(record.target)
 				if (record.attributeName === 'inert' || record.attributeName === 'aria-hidden') roots.add(record.target)
@@ -1899,8 +1962,12 @@ export default {
 				tree.navigate()
 			}))
 		}
-		for (const store of [host.state.focusedSessionId, host.state.focusedSessionOwner]) {
-			if (host.onEvent && store?.listen) ctx.onDispose(store.listen(tree.navigate))
+		if (host.onEvent) {
+			const { focusedSessionId, focusedSessionOwner } = host.state
+			if (focusedSessionId?.listen) ctx.onDispose(focusedSessionId.listen(tree.navigate))
+			if (focusedSessionOwner?.listen) ctx.onDispose(focusedSessionOwner.listen((next, prev) => {
+				if (next?.connectionId !== prev?.connectionId || next?.profile !== prev?.profile) tree.navigate()
+			}))
 		}
 		// Older hosts without the state atoms keep every other tweak.
 		let duplicates = null
@@ -1912,12 +1979,13 @@ export default {
 		const updatePreference = (key, on) => {
 			preferences = { ...preferences, [key]: on }
 			ctx.storage.set('preferences', preferences)
-			styles.refresh()
-			tools.refresh()
-			duplicates?.refresh()
-			status.refresh()
-			prompts.refresh()
-			tree.refresh()
+			// Changing one switch must not rewrite unrelated styles or rediscover every mounted chat control.
+			if (key === 'fullWidth' || key === 'tallerToolDetails') styles.refresh()
+			if (key === 'expandWorkedFor' || key === 'expandToolCalls' || key === 'foldFileEdits') tools.refresh()
+			if (key === 'autoResync') duplicates?.refresh()
+			if (key === 'foldStatusStack' || key === 'expandQueuedPrompts') status.refresh()
+			if (key === 'tallerPromptEditor' || key === 'expandQueuedPromptText') prompts.refresh()
+			if (key === 'treeToggle' || key === 'expandToolCalls') tree.refresh()
 			return preferences
 		}
 		const page = {

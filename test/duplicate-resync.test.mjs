@@ -456,13 +456,27 @@ test('brooms re-render only when their own chat’s view changes', async () => {
 		})
 		await page.waitForFunction(() => document.querySelectorAll('.hermes-ui-tweaks-resync').length === 2)
 		await settle(page, 100)
-		await page.evaluate(() => { window.renders = 0 })
+		await page.evaluate(() => {
+			window.renders = 0
+			window.scans = 0
+			const search = Element.prototype.querySelectorAll
+			Element.prototype.querySelectorAll = function (selector) {
+				if (this.hasAttribute('data-chat-surface') && selector.includes('aui_user-message-root')) window.scans++
+				return search.call(this, selector)
+			}
+		})
 		// Another session's turns and focusing the idle tile change neither chat's view; each arrives in its own task, as gateway events do.
 		for (let i = 0; i < 5; i++) {
 			await page.evaluate(() => window.fakeHost.state.busyBySession.set({ 'runtime-x': true }))
 			await page.evaluate(() => window.fakeHost.state.busyBySession.set({}))
 		}
-		await page.evaluate(() => window.focusTile())
+		assert.equal(await page.evaluate(() => window.scans), 0, 'background busy updates must not walk either mounted transcript')
+		const focusScans = await page.evaluate(() => {
+			const before = window.scans
+			window.focusTile()
+			return window.scans - before
+		})
+		assert.equal(focusScans, 0, 'focus must not synchronously read the transcripts')
 		await settle(page, 100)
 		const unchanged = await page.evaluate(() => window.renders)
 		console.log(`broom renders for 11 notification tasks without a view change: ${unchanged}`)

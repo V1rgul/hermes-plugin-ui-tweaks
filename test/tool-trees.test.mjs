@@ -524,6 +524,29 @@ test('the row says so when the chat cannot be typed into', async () => {
 	} finally { await page.close() }
 })
 
+test('folds, result expansion and end-time ticks do not regroup the message; changed starts still do', async () => {
+	const page = await fixture()
+	try {
+		await page.evaluate(countSearches)
+		await activatePlugin(page, source)
+		await marks(page)
+		await page.evaluate(() => window.searches.reset())
+		await page.locator('#a1 [data-hermes-tree-head] button').click()
+		assert.equal((await marks(page)).a2, 'last+folded')
+		assert.equal(await page.evaluate(() => window.searches('[data-tool-row]')), 0, 'a click touches its own tree only')
+		await page.evaluate(() => {
+			document.querySelector('#c1 time:last-child').dateTime = new Date().toISOString()
+			document.querySelector('#c1').insertAdjacentHTML('beforeend', '<pre>Result</pre>')
+			document.querySelector('#card pre').textContent = 'More output'
+		})
+		assert.equal((await marks(page)).c1, 'first')
+		assert.equal(await page.evaluate(() => window.searches('[data-tool-row]')), 0, 'changes inside a call do not affect its batch')
+		await page.evaluate(() => { document.querySelector('#c1 time').dateTime = document.querySelector('#s1 time').dateTime })
+		assert.equal((await marks(page)).s1, 'first')
+		assert.equal((await marks(page)).card, '-')
+	} finally { await page.close() }
+})
+
 test('several deliveries in one frame cost one layout of their message, and streaming prose costs none', async () => {
 	const page = await fixture()
 	try {

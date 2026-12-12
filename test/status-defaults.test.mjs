@@ -400,6 +400,21 @@ test('a prompt without actions or starting with a bracket still counts as a prom
 	}
 })
 
+test('a removed queue is forgotten when the same notice later returns beside an unchanged prompt', async () => {
+	const page = await fixture({ queued: [backgroundNotice] }, { foldStatusStack: false })
+	try {
+		await activatePlugin(page, source)
+		await settle(page)
+		await page.evaluate(() => { window.setFirstQueue = window.setFixtureQueue; window.setFirstQueue(0) })
+		await settle(page)
+		await page.evaluate(nativeFixture, { scope: ['local', 'default', 'default', 'chat-b'], queued: 1 })
+		await queueExpanded(page, true)
+		await page.evaluate(notice => window.setFirstQueue([notice]), backgroundNotice)
+		await settle(page)
+		assert.deepEqual(await page.locator('.status-section-trigger').evaluateAll(nodes => nodes.map(node => node.ariaExpanded)), ['false', 'true'])
+	} finally { await page.close() }
+})
+
 test('a notice in one composer stays folded while another composer holds a prompt queue of the same length', async () => {
 	const page = await fixture()
 	try {
@@ -517,6 +532,23 @@ test('queue and status switches apply independently without reload and persist s
 
 const queueLabel = 'Queued prompts: expand list by default'
 const queueExpanded = (page, value) => page.waitForFunction(value => document.querySelector('.status-section-trigger')?.getAttribute('aria-expanded') === String(value), value)
+
+test('editing a draft does not search the status drawer or the tool transcript', async () => {
+	const page = await fixture()
+	try {
+		await page.evaluate(countSearches)
+		await activatePlugin(page, source)
+		await page.evaluate(() => document.querySelector('[data-slot="composer-dock"]').insertAdjacentHTML('beforeend', '<div data-slot="composer-rich-input" contenteditable="true">Start</div>'))
+		await settle(page)
+		await page.evaluate(() => window.searches.reset())
+		await page.locator('[contenteditable]').pressSequentially('draft')
+		await page.evaluate(() => document.querySelector('[contenteditable]').insertAdjacentHTML('beforeend', '<span> @file</span>'))
+		await settle(page)
+		assert.deepEqual(await page.evaluate(() => ['status-drawer-toggle', 'data-tool-', 'status-row-actions', 'aui_assistant-message-content'].map(s => window.searches(s))), [0, 0, 0, 0])
+		await page.evaluate(() => window.setFixtureQueue(1))
+		await queueExpanded(page, true)
+	} finally { await page.close() }
+})
 
 test('one delivery of many changes in a composer searches its dock once and leaves the other composer alone', async () => {
 	const page = await fixture()
