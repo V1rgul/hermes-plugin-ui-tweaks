@@ -1312,7 +1312,7 @@ function ledgerPath(path, className) {
 	})
 }
 
-const ledgerStrips = new Set(['patch', 'write_file', 'execute_code', 'browser_exec', 'web_extract', 'hindsight_read_page', 'read_terminal', 'read_window_below', 'kanban_attachments', 'kanban_show', 'kanban_attach', 'kanban_attach_url', 'image_generate', 'video_generate', 'xai_video_edit', 'xai_video_extend', 'browser_cdp'])
+const ledgerStrips = new Set(['patch', 'write_file', 'execute_code', 'browser_exec', 'hindsight_read_page', 'read_terminal', 'read_window_below', 'kanban_attachments', 'kanban_show', 'kanban_attach', 'kanban_attach_url', 'image_generate', 'video_generate', 'xai_video_edit', 'xai_video_extend', 'browser_cdp'])
 const ledgerLabels = new Set(['skill_view', 'tool_describe', 'focus_pane', 'close_terminal', 'set_theme', 'browser_vault', 'kanban_heartbeat', 'react_to_message', 'gui_tour', 'show_tip'])
 const isStrip = name => ledgerStrips.has(name) || /__(?:read_resource|slack_read_(?:file|canvas|list|user_profile))$/.test(name)
 const isLabel = name => ledgerLabels.has(name) || name.endsWith('__slack_add_reaction')
@@ -1322,6 +1322,13 @@ function callPreview({ name, args, edits, failed }) {
 	if (name === 'read_file') return [args.path, args.offset && `from ${args.offset}`, args.limit && `${args.limit} lines`].filter(Boolean).join(' · ')
 	if (name === 'search_files') return [args.pattern, args.path, args.file_glob].filter(Boolean).join(' · ')
 	if (name === 'skill_view') return [args.name, args.file_path].filter(Boolean).join(' / ')
+	if (name === 'web_extract' && Array.isArray(args.urls)) {
+		// Hermes also accepts search result objects in place of URL strings.
+		return args.urls.map(item => {
+			const url = typeof item === 'string' ? item : item?.url || item?.href
+			return typeof url === 'string' ? url.trim() : ''
+		}).filter(Boolean).join(', ') || name
+	}
 	if (name === 'browser_vault') return args.action || name
 	if (name === 'patch' || name === 'write_file') return edits.length > 1 ? `${edits.length} files` : leaf(edits[0]?.path || args.path || (failed ? 'Failed' : name))
 	if (name === 'skill_manage') return args.operations?.map?.(op => `${op.action} ${op.name}`).join(', ') || name
@@ -1404,7 +1411,9 @@ function ledgerResult(call, edit) {
 	let lang = ''
 	if (result.diff || result.inline_diff) lang = 'diff'
 	else if (name === 'read_file') lang = fileLanguage(args.path)
-	else if (['hindsight_reflect', 'hindsight_recall', 'web_extract', 'web_search'].includes(name)) lang = 'markdown'
+	else if (['hindsight_reflect', 'hindsight_recall', 'web_search'].includes(name)) lang = 'markdown'
+	// Reuse the parsed envelope. Both saved and live previews can end mid-string.
+	else if (name === 'web_extract' && (Array.isArray(result.results) || part.resultTruncated || result.truncated)) lang = 'json'
 	else if (typeof output === 'object') lang = 'json'
 	else if (typeof output === 'string' && /^[\s]*[\[{]/.test(output)) {
 		try { JSON.parse(output); lang = 'json' } catch { /* Mixed logs stay plain. */ }
@@ -1610,14 +1619,16 @@ function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
 		const open = call === current
 		const process = name === 'process_manage'
 		const command = name === 'terminal'
+		const failed = name === 'web_extract' && call.failed
 		const text = callPreview(call)
 		return jsxs('div', { children: [
 			jsxs('div', { className: 'hl-line', 'data-hl-operation': call.name, children: [
-				jsx('button', { type: 'button', className: 'hl-toggle', 'aria-label': `#${call.index} ${family ? actionName(call.name) + ' ' : ''}${text}`, title: family ? call.name : undefined, 'aria-expanded': open, onClick: () => choose(call.id) }),
+				jsx('button', { type: 'button', className: 'hl-toggle', 'aria-label': `#${call.index} ${family ? actionName(call.name) + ' ' : ''}${failed ? 'Failed: ' : ''}${text}`, title: family ? call.name : undefined, 'aria-expanded': open, onClick: () => choose(call.id) }),
 				jsx('span', { className: 'hl-caret', 'aria-hidden': true, children: '›' }),
 				jsx('span', { className: 'hl-ordinal', children: `#${call.index}` }),
 				family && jsxs('span', { className: 'hl-operation', children: [ledgerIcon(call.name), jsx('span', { children: actionName(call.name) })] }),
 				(command || process) && ledgerExit(call),
+				failed && jsx('span', { className: 'hl-failed', 'aria-hidden': true, children: '!' }),
 				jsx(LedgerPreview, { call, text, open, observer }),
 				process && !open && jsx('span', { children: call.result.status })
 			] }),
