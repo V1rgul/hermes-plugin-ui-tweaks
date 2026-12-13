@@ -1712,23 +1712,34 @@ const rollTiming = { duration: 200, easing: 'cubic-bezier(.22,.72,.24,1)' }
 
 // A fresh counter rolls in from an empty slot. Clip to its final bounds like the fixed window around an incrementing digit.
 function rollIn(node, clip = false) {
-	const frames = [{ transform: 'translateY(-100%)' }, { transform: 'translateY(0)' }]
+	const frames = [{ transform: 'translateY(100%)' }, { transform: 'translateY(0)' }]
 	if (clip) {
-		frames[0].clipPath = 'inset(100% 0 0 0)'
-		frames[1].clipPath = 'inset(0% 0 0 0)'
+		frames[0].clipPath = 'inset(0 0 100% 0)'
+		frames[1].clipPath = 'inset(0 0 0% 0)'
 	}
 	return node.animate(frames, rollTiming)
+}
+
+// Webapp UI scale changes viewport rectangles, not the CSS lengths used for layout and translation.
+function ledgerScale(node, rect) {
+	return node.currentCSSZoom || (node.offsetWidth && rect.width / node.offsetWidth) || 1
+}
+
+function ledgerHeight(node) {
+	const rect = node.getBoundingClientRect()
+	return rect.height / ledgerScale(node, rect)
 }
 
 // Snapshot the mounted row just before React inserts the new items. Relative offsets ignore transcript scrolling and avoid sliding a whole service and its actions twice.
 function headerPositions(root) {
 	const positions = new Map()
 	const origin = root.getBoundingClientRect()
+	const scale = ledgerScale(root, origin)
 	for (const el of root.querySelectorAll('.hl-tools > button, .hl-operations > span, .hl-files, .hl-files > button, .hl-digit, .hl-times')) {
 		const parent = el.parentElement.closest('button, .hl-files, .hl-operations > span, .hl-times')
 		const box = el.getBoundingClientRect()
 		const base = positions.get(parent)?.box || origin
-		positions.set(el, { box, parent, x: box.left - base.left, y: box.top - base.top })
+		positions.set(el, { box, parent, x: (box.left - base.left) / scale, y: (box.top - base.top) / scale })
 	}
 	return positions
 }
@@ -1782,7 +1793,7 @@ function RollingDigit({ digit }) {
 		old.className = 'hl-old'
 		current.after(old)
 		const enter = rollIn(current)
-		const leave = old.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(100%)' }], { ...rollTiming, fill: 'forwards' })
+		const leave = old.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-100%)' }], { ...rollTiming, fill: 'forwards' })
 		leave.onfinish = () => old.remove()
 		return () => { enter.cancel(); leave.cancel(); old.remove() }
 	}, [digit])
@@ -2033,17 +2044,10 @@ function LedgerPreview({ call, text, open, observer }) {
 		: text })
 }
 
-function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
-	const [selected, select] = useState(null)
-	const choose = id => select(active => active === id ? null : id)
+function LedgerCalls({ item, calls, file, name, family, showOriginal, selected, choose }) {
 	const detail = call => call && jsx(call.part.resultTruncated ? SavedCallDetails : CallDetails, { item, call, edit: file?.edits.get(call), showOriginal }, call.id)
 	const current = calls.find(call => call.id === selected)
-	// The open disclosure belongs to the call, not necessarily the first bubble in a merged run.
-	const anchor = current?.id ?? calls[0]?.id
-	useLayoutEffect(() => {
-		item.anchor = anchor
-		return () => { item.anchor = null }
-	}, [item, anchor])
+
 	const strip = file || isStrip(name) || isLabel(name)
 	const [observer] = useState(() => strip ? null : new ResizeObserver(measurePreviews))
 	if (strip) {
@@ -2085,7 +2089,8 @@ function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
 
 // Keep the outgoing calls mounted only until they slide out. The next group is measured at its natural height before paint, including when switching away from an expanded result.
 function useLedgerSelection() {
-	const [selected, select] = useState(null)
+	const [{ selected, opened }, setSelection] = useState({ selected: null, opened: null })
+	const select = (selected, opened = null) => setSelection({ selected, opened })
 	const panel = useRef(null)
 	const moving = useRef(null)
 	const incoming = useRef(null)
@@ -2102,7 +2107,7 @@ function useLedgerSelection() {
 		if (el && next?.key === selected && canAnimate(el)) {
 			moving.current = el.animate([
 				{ height: `${next.height}px`, opacity: 0, transform: `translateX(${10 * next.direction}px)` },
-				{ height: `${el.getBoundingClientRect().height}px`, opacity: 1, transform: 'translateX(0)' }
+				{ height: `${ledgerHeight(el)}px`, opacity: 1, transform: 'translateX(0)' }
 			], { duration: 108, easing: rollTiming.easing })
 		}
 	}, [selected])
@@ -2123,11 +2128,132 @@ function useLedgerSelection() {
 		], { duration: 82, easing: 'ease-in', fill: 'forwards' })
 		moving.current = animation
 		animation.onfinish = () => {
-			incoming.current = { key, direction, height: el.getBoundingClientRect().height }
+			incoming.current = { key, direction, height: ledgerHeight(el) }
 			select(key)
 		}
 	}
-	return { selected, toggle, panel }
+	function follow(key, id) {
+		cancel()
+		select(key, id)
+	}
+	return { selected, opened, choose: id => select(selected, id === opened ? null : id), toggle, panel, follow }
+}
+
+// Measure the wait for Desktop's results, not individual execution times: parallel receipts can arrive together.
+function LiveTimer({ since }) {
+	const elapsed = () => Math.max(0, Date.now() - since)
+	const [seconds, setSeconds] = useState(() => Math.floor(elapsed() / 1000))
+	useEffect(() => {
+		let timer
+		function tick() {
+			const ms = elapsed()
+			setSeconds(Math.floor(ms / 1000))
+			timer = setTimeout(tick, 1000 - ms % 1000)
+		}
+		tick()
+		return () => clearTimeout(timer)
+	}, [since])
+	return jsxs('span', { className: 'hl-wait', title: 'Waiting for tool results', children: [
+		jsx('span', { className: 'hl-spinner', 'aria-hidden': true }), `${seconds}s`
+	] })
+}
+
+function liveLabel(call) {
+	const { name, args } = call
+	if (name === 'patch' && !args.path) return call.target ? leaf(call.target) : 'Patch'
+	const list = name === 'tool_describe' ? args.names : name === 'hermes_tool_search' ? args.queries : null
+	const label = Array.isArray(list) ? list.join(', ') : callPreview(call)
+	const preview = String(label || '').slice(0, 256).split('\n', 1)[0]
+	return preview || actionName(name)
+}
+
+// Keep the maximum wrapped height until the next visible block. Only the small live strip is observed, never the transcript.
+class LiveStrip extends Component {
+	componentDidMount() {
+		this.observer = new ResizeObserver(() => this.reserve())
+		this.observer.observe(this.line)
+		this.reserve()
+	}
+	reserve() {
+		const rect = this.line.getBoundingClientRect()
+		const scale = ledgerScale(this.line, rect)
+		const width = rect.width / scale, height = rect.height / scale
+		if (!width || !height) return
+		if (this.width !== width || height > this.height) {
+			this.width = width
+			this.height = height
+			this.line.parentElement.style.minHeight = `${height}px`
+		}
+	}
+	componentWillUnmount() {
+		this.observer.disconnect()
+		// The last receipt and the next prose block can arrive in one commit. Keep just the departing ink, not the reserved row.
+		const { item, pending } = this.props
+		if (pending.length && !item.entry.reserved && item.target.isConnected && canAnimate(this.line)) {
+			const ledger = this.line.closest('.hl-ledger')
+			this.depart(ledger, this.snapshot([]))
+		}
+	}
+	getSnapshotBeforeUpdate(previous) {
+		const { pending } = this.props
+		if (!previous.pending.length || previous.pending === pending || !canAnimate(this.line)) return null
+		return this.snapshot(pending)
+	}
+	snapshot(pending) {
+		const active = new Set(pending.map(call => call.id))
+		const exiting = Array.from(this.line.querySelectorAll('.hl-wait, [data-hl-live]')).filter(node =>
+			node.hasAttribute('data-hl-live') ? !active.has(node.dataset.hlLive) : !pending.length)
+		if (!exiting.length) return null
+		const ledger = this.line.closest('.hl-ledger')
+		const origin = ledger.getBoundingClientRect()
+		const scale = ledgerScale(ledger, origin)
+		return exiting.map(node => {
+			const box = node.getBoundingClientRect()
+			const copy = node.cloneNode(true)
+			copy.removeAttribute('data-hl-live')
+			return { copy, left: (box.left - origin.left) / scale, top: (box.top - origin.top) / scale, width: box.width / scale }
+		})
+	}
+	componentDidUpdate(previous, state, exits) {
+		this.depart(this.exits, exits)
+	}
+	depart(parent, exits) {
+		// Clip each departing item at its old position so wrapped lines don't paint over each other or the newly opened result.
+		for (const { copy, left, top, width } of exits || []) {
+			const slot = this.line.ownerDocument.createElement('span')
+			slot.className = 'hl-depart'
+			slot.inert = true
+			Object.assign(slot.style, { left: `${left}px`, top: `${top}px`, width: `${width}px` })
+			slot.append(copy)
+			parent.append(slot)
+			const animation = copy.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(-100%)' }], { ...rollTiming, fill: 'forwards' })
+			animation.onfinish = animation.oncancel = () => slot.remove()
+		}
+	}
+	render() {
+		const { pending, since, selected, choose } = this.props
+		return jsxs('div', { className: 'hl-live', children: [
+			jsx('div', { inert: true, 'aria-hidden': true, ref: el => { this.exits = el } }),
+			jsxs('div', { className: 'hl-live-line', ref: el => { this.line = el }, children: pending.length ? [
+				jsx(LiveTimer, { since }, since),
+				jsx('div', { className: 'hl-live-items', children: pending.map((call, index) => {
+					const label = liveLabel(call)
+					const title = `#${call.index} ${actionName(call.name)} · ${label}`
+					const props = { className: 'hl-live-call', 'data-hl-live': call.id, title, style: { animationDelay: `${Math.min(index + 1, 5) * 34}ms` }, children: [ledgerIcon(call.name), jsx('code', { children: label })] }
+					if (call.name === 'browser_vault') return jsxs('span', props, call.id)
+					return jsxs('button', { ...props, type: 'button', 'aria-label': title, 'aria-expanded': call.id === selected, onClick: () => choose(call.id) }, call.id)
+				}) }, 'calls')
+			] : [] })
+		] })
+	}
+}
+
+function destination(call, { files, attempts, groups, resolved }, preferredPath) {
+	const preferred = files.get(preferredPath) || files.get(resolved.get(preferredPath))
+	if (preferred?.calls.includes(call)) return `file:${preferred.path}`
+	for (const [path, file] of files) if (file.calls.includes(call)) return `file:${path}`
+	for (const [state, list] of attempts) if (list.includes(call)) return `attempt:${state}`
+	for (const [key, group] of groups) if (group.calls.includes(call)) return key
 }
 
 function ActivityLedger({ item }) {
@@ -2138,11 +2264,14 @@ function ActivityLedger({ item }) {
 		setEntry(item.entry)
 		return () => { item.update = null }
 	}, [item])
-	const { blocks, calls, tall } = entry
-	const { selected, toggle, panel } = useLedgerSelection()
+	const { blocks, completed, pending, since, reserved, tall } = entry
+	const { selected, opened, choose, toggle, panel, follow } = useLedgerSelection()
+	const [liveId, setLiveId] = useState(item.restore?.id ?? null)
+	const active = liveId && pending.find(call => call.id === liveId)
 	const [original, showOriginal] = useState(false)
 	const firstMount = useRef(entry.live)
-	const { groups, files, attempts, resolved } = ledgerSummary(calls)
+	const summary = ledgerSummary(completed)
+	const { groups, files, attempts, resolved } = summary
 	const names = new Set(), duplicates = new Set()
 	for (const path of files.keys()) {
 		if (names.has(leaf(path))) duplicates.add(leaf(path))
@@ -2155,15 +2284,32 @@ function ActivityLedger({ item }) {
 		for (const block of blocks) block.setAttribute('data-hermes-ledger-covered', '')
 		return () => { for (const block of blocks) block.removeAttribute('data-hermes-ledger-covered') }
 	}, [blocks, original])
-	if (original) return jsx('button', { type: 'button', onClick: () => showOriginal(false), children: 'Back to activity ledger' })
 	// Keep an open failure selected when the retry supplies the absolute path.
 	const selectedPath = selected?.startsWith('file:') ? selected.slice(5) : null
 	const file = files.get(selectedPath) || files.get(resolved.get(selectedPath))
 	const attempt = selected?.startsWith('attempt:') ? attempts.get(selected.slice(8)) : null
 	const family = groups.get(selected)?.family
 	const group = file?.calls || attempt || groups.get(selected)?.calls
+	// An open live call takes precedence over an independently open history group, even across a bubble merge or split.
+	const inspected = active || group?.find(call => call.id === opened)
+	const anchor = liveId ?? inspected?.id ?? group?.[0]?.id
+	useLayoutEffect(() => {
+		item.anchor = anchor
+		item.inspected = inspected && { id: inspected.id, name: inspected.name, path: active ? undefined : file?.path }
+		if (inspected && entry.streaming) item.pair = item.target.closest('[data-slot="aui_turn-pair"]')
+		return () => { item.anchor = item.inspected = null }
+	}, [item, anchor, inspected, entry.streaming, active, file?.path])
+	useLayoutEffect(() => {
+		if (!liveId || active) return
+		setLiveId(null)
+		const call = completed.find(c => c.id === liveId)
+		const key = call && destination(call, summary, item.restore?.id === liveId ? item.restore.path : undefined)
+		item.restore = null
+		if (key) follow(key, liveId)
+	}, [liveId, active, completed])
+	if (original) return jsx('button', { type: 'button', onClick: () => showOriginal(false), children: 'Back to activity ledger' })
 	return jsxs('div', { className: 'hl-ledger', 'data-tall': tall || undefined, children: [
-		jsxs(LedgerHeader, { calls, live: firstMount.current, children: [
+		jsxs(LedgerHeader, { calls: completed, live: firstMount.current, children: [
 			groups.size > 0 && jsx('div', { className: 'hl-tools', children: ledgerCounters(groups, selected, toggle) }),
 			(files.size > 0 || attempts.size > 0) && jsxs('div', { className: 'hl-files', children: [[...files].map(([path, value]) => {
 				const short = leaf(path)
@@ -2183,8 +2329,10 @@ function ActivityLedger({ item }) {
 		] }),
 		jsx(LedgerFold, { children: group && jsxs('div', { className: 'hl-panel', ref: panel, children: [
 			!file && !attempt && !family && !operationPath(selected) && jsx('div', { children: selected }),
-			jsx(LedgerCalls, { item, calls: group, file, family, name: selected, showOriginal }, selected)
-		] }) })
+			jsx(LedgerCalls, { item, calls: group, file, family, name: selected, showOriginal, selected: opened, choose }, selected)
+		] }) }),
+		reserved && jsx(LiveStrip, { item, pending, since, selected: liveId, choose: id => setLiveId(old => old === id ? null : id) }),
+		pending.length > 0 && jsx(LedgerFold, { children: active && jsx(CallDetails, { call: active, showOriginal }, active.id) })
 	] })
 }
 
@@ -2215,7 +2363,7 @@ function sameLedgerPart(a, b) {
 
 const responseGroup = '[data-slot="aui_response-group"]'
 const assistantRoot = '[data-slot="aui_assistant-message-root"]'
-const ledgerChrome = `${stamp}, [data-slot="aui_msg-footer"], [data-slot="aui_message-streaming-marker"], [data-hermes-ledger]`
+const ledgerChrome = `${stamp}, [data-slot="aui_msg-footer"], [data-slot="aui_message-streaming-marker"], [data-slot="aui_turn-activity"], [data-hermes-ledger]`
 
 // Covered native rows have no layout box. They still separate runs if we could not read them. Don't infer adjacency from geometry in a hidden tab.
 function ledgerSpacer(node) {
@@ -2256,6 +2404,8 @@ function installLedgers(ctx, doc, getPreferences) {
 	const cache = new WeakMap()
 	const byContent = new WeakMap()
 	const byOwner = new WeakMap(), pending = new Set()
+	// Desktop can replace one assistant bubble or the entire response group. Its enclosing turn pair survives.
+	const handoffs = new WeakMap()
 	let publish, serial = 0, changed = false
 	// The permanent slot supplies the host's React context, not a title-bar control. The SDK permits React but not react-dom. Keep the React 19 portal record isolated here, with every target owned by this plugin.
 	function Outlet() {
@@ -2325,11 +2475,12 @@ function installLedgers(ctx, doc, getPreferences) {
 		cached.failed = failed
 		const calls = this.entry.calls.slice()
 		calls[index] = { ...calls[index], failed }
-		this.entry = { ...this.entry, calls }
+		const completed = this.entry.completed === this.entry.calls ? calls : this.entry.completed.map(c => c === this.entry.calls[index] ? calls[index] : c)
+		this.entry = { ...this.entry, calls, completed }
 		this.update?.(this.entry)
 	}
 
-	function render(parts, used, merged) {
+	function render(parts, used, merged, tail) {
 		const { tallerToolDetails: tall } = getPreferences()
 		const { content, start } = parts[0]
 		let item
@@ -2353,11 +2504,17 @@ function installLedgers(ctx, doc, getPreferences) {
 			}
 			entries.add(item)
 			changed = true
+		} else if (item.inspected) {
+			// Relocating a surviving portal keeps its React state. Don't replay that selection after the user closes it.
+			const choices = handoffs.get(item.pair)
+			if (choices?.get(item.inspected.id) === item.inspected) choices.delete(item.inspected.id)
 		}
 		used.add(item)
 		if (item.target.nextSibling !== start) content.insertBefore(item.target, start)
 		const prev = item.entry
-		if (prev?.tall === tall && parts.length === item.parts?.length && parts.every((p, i) => p === item.parts[i])) return
+		const streaming = parts.some(p => p.streaming)
+		const atEnd = streaming && tail
+		if (prev?.tall === tall && prev.atEnd === atEnd && parts.length === item.parts?.length && parts.every((p, i) => p === item.parts[i])) return
 		item.parts = parts
 		const blocks = new Set()
 		for (const part of parts) {
@@ -2367,8 +2524,34 @@ function installLedgers(ctx, doc, getPreferences) {
 		const calls = Array.from(merged?.values() ?? parts[0].calls, (call, i) =>
 			prev?.calls[i]?.part === call.part && prev.calls[i].row === call.row ? prev.calls[i] : { ...call, index: i + 1 })
 		const sameBlocks = prev && blocks.size === prev.blocks.size && [...blocks].every(b => prev.blocks.has(b))
-		if (sameBlocks && prev.tall === tall && calls.length === prev.calls.length && calls.every((c, i) => c === prev.calls[i])) return
-		item.entry = { calls, blocks: sameBlocks ? prev.blocks : blocks, tall, live: !prev && parts.some(p => p.streaming) }
+		if (sameBlocks && prev.tall === tall && prev.streaming === streaming && prev.atEnd === atEnd && calls.length === prev.calls.length && calls.every((c, i) => c === prev.calls[i])) return
+		if (!prev) {
+			const pair = content.closest('[data-slot="aui_turn-pair"]')
+			const choices = handoffs.get(pair)
+			const match = choices && calls.find(c => choices.get(c.id)?.name === c.name)
+			if (match) {
+				item.restore = choices.get(match.id)
+				choices.delete(match.id)
+			}
+		}
+		// Split after replay resolution. A saved call without output isn't evidence of activity; a live completion can also have no result body.
+		const waiting = c => c.part.result === undefined && c.part.completedAt == null && !c.failed && !c.edits.length && !c.part.resultTruncated
+		const pending = []
+		if (streaming) {
+			const liveParts = parts.length > 1 && new Set(parts.filter(p => p.streaming).flatMap(p => p.calls.map(c => c.id)))
+			for (const call of calls) if (waiting(call) && (!liveParts || liveParts.has(call.id))) pending.push(call)
+		}
+		const ids = pending.length && new Set(pending.map(c => c.id))
+		const completed = ids ? calls.filter(c => !ids.has(c.id)) : calls
+		const reserved = pending.length > 0 || (atEnd && !!prev?.reserved)
+		let since
+		if (pending.length) {
+			const timestamp = pending[0].part.timestamp
+			const continuing = prev?.pending.some(old => ids.has(old.id))
+			since = continuing ? prev.since : Date.now()
+			if (!continuing && Number.isFinite(timestamp) && timestamp > 0) since = Math.min(since, timestamp * 1000)
+		}
+		item.entry = { calls, blocks: sameBlocks ? prev.blocks : blocks, tall, live: !prev && streaming, streaming, atEnd, completed, pending, reserved, since }
 		item.update?.(item.entry)
 	}
 
@@ -2381,8 +2564,8 @@ function installLedgers(ctx, doc, getPreferences) {
 	function reconcile(owner) {
 		const used = new Set()
 		let chain = [], seen
-		function finish() {
-			if (chain.length) render(chain, used, seen)
+		function finish(tail = false) {
+			if (chain.length) render(chain, used, seen, tail)
 			chain = []
 			seen = null
 		}
@@ -2417,7 +2600,7 @@ function installLedgers(ctx, doc, getPreferences) {
 				else if (!ledgerSpacer(child)) finish()
 			}
 		}
-		finish()
+		finish(true)
 		for (const item of byOwner.get(owner) || []) if (!used.has(item)) remove(item)
 		byOwner.set(owner, used)
 	}
@@ -2428,6 +2611,12 @@ function installLedgers(ctx, doc, getPreferences) {
 		unchanged: row => sameLedgerPart(cache.get(row)?.part, mountedCall(row)),
 		get size() { return entries.size },
 		flush(cleanup) {
+			// Carry only an explicit selection across the rebuild, never the old result or a global call ID.
+			if (cleanup) for (const { pair, inspected, target } of entries) {
+				if (!inspected || !pair?.isConnected || target.isConnected || !target.closest(assistantRoot)) continue
+				if (!handoffs.has(pair)) handoffs.set(pair, new Map())
+				handoffs.get(pair).set(inspected.id, inspected)
+			}
 			for (const owner of pending) if (owner.isConnected) reconcile(owner)
 			pending.clear()
 			if (cleanup) for (const item of entries) if (!item.target.isConnected) remove(item)
@@ -2513,7 +2702,25 @@ ${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: n
 .hl-digit { display: inline-grid; position: relative; overflow: hidden; height: var(--hl-line); font-variant-numeric: tabular-nums }
 .hl-digit > span { display: block; grid-area: 1/1; line-height: var(--hl-line) }
 .hl-old { position: absolute; inset: 0 }
+.hl-ledger { position: relative; --hl-live-line: max(18px, var(--hl-line)) }
+.hl-main:empty { min-height: var(--hl-line) }
 .hl-panel { overflow: clip }
+.hl-live { min-height: var(--hl-live-line) }
+.hl-live-line { display: grid; grid-template-columns: max(42px, 6ch) minmax(0, 1fr); column-gap: 8px }
+.hl-live-items { display: flex; flex-wrap: wrap; column-gap: 17px; align-items: start; min-width: 0 }
+.hl-wait, .hl-live-call { display: inline-flex; align-items: center; gap: 4px; height: var(--hl-live-line); white-space: nowrap; max-width: 100%; min-width: 0 }
+.hl-wait { color: var(--hl-active); font-weight: 500 }
+.hl-spinner { flex: none; width: 12px; height: 12px; border: 2px solid color-mix(in srgb, currentColor 26%, transparent); border-top-color: currentColor; border-radius: 50%; box-sizing: border-box }
+[data-hermes-ledger] .hl-live-call { padding: 0 !important; color: var(--ui-text-primary, var(--hl-ink)) }
+.hl-live-call svg { width: max(14px, 1.15em); height: max(14px, 1.15em); flex: none; color: var(--hl-ink) }
+.hl-live-call code { font: inherit; font-family: var(--font-mono, monospace); overflow: hidden; text-overflow: ellipsis }
+.hl-depart { position: absolute; overflow: clip; height: var(--hl-live-line); pointer-events: none }
+@keyframes hl-spin { to { transform: rotate(360deg) } }
+@keyframes hl-reveal { from { clip-path: inset(0 100% 0 0) } to { clip-path: inset(0 0% 0 0) } }
+@media (prefers-reduced-motion: no-preference) {
+	.hl-spinner { animation: hl-spin 1.15s linear infinite }
+	.hl-live-items > .hl-live-call, .hl-live-line > .hl-wait { animation: hl-reveal 240ms cubic-bezier(.33,0,.2,1) backwards }
+}
 .hl-fold { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr }
 .hl-fold[inert] { grid-template-rows: 0fr }
 .hl-fold > div { min-height: 0; overflow: clip }
@@ -3802,7 +4009,7 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, tool activity ledgers and foldable trees, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.17.2',
+	version: '0.18.0',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences

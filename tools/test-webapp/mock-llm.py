@@ -70,6 +70,14 @@ def plan(messages, tools):
 			(f'This needs your approval {tag}.', [call('terminal', {'command': f'rm -rf {target}/first-invented-subdirectory {target}/second-invented-subdirectory {target}/third-invented-subdirectory'})]),
 			(f'Approval handled {tag}.', []),
 		]
+	elif 'live-ledger' in prompt:
+		# Leave time to open a live call, follow it into history and inspect the next batch below it.
+		script = [
+			(f'Checking the live ledger {tag}.', [call('terminal', {'command': 'echo first-receipt'})]),
+			('', [call('terminal', {'command': 'sleep 4; echo second-receipt'}), call('terminal', {'command': 'sleep 2; echo third-receipt'})]),
+			('', [call('terminal', {'command': 'sleep 3; echo last-receipt'})]),
+			(f'Live ledger complete {tag}.', []),
+		]
 	elif 'parallel' in prompt:
 		script = [
 			(f'Running two inspections side by side {tag}.', [call('terminal', {'command': 'ls /opt/data | head -5'}), call('terminal', {'command': 'uname -a'})]),

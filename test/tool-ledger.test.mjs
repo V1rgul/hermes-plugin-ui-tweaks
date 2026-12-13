@@ -464,6 +464,221 @@ test('a live ledger follows narration at the response gap without losing the pre
 	assert.equal((await geometry()).native, true)
 })
 
+async function streamingLedger(t, motion = 'reduce') {
+	const page = await fixture(t, motion)
+	await page.evaluate(() => {
+		const now = Date.now() / 1000
+		window.jobs = ['done', 'first', 'second'].map((id, i) => ({
+			toolName: 'terminal', toolCallId: id, timestamp: now - 7 + i, args: { command: `echo ${id}` },
+			...(i ? {} : { result: { output: 'finished' } })
+		}))
+		window.bubble = window.response()(window.jobs)
+		window.bubble.insertAdjacentHTML('beforeend', '<span hidden data-slot="aui_message-streaming-marker" data-message-streaming="true"></span>')
+		window.complete = (index, fields) => {
+			window.jobs[index] = { ...window.jobs[index], ...fields, timestamp: Date.now() / 1000 }
+			window.bubble.draw(window.jobs)
+		}
+	})
+	await page.locator('[data-hl-live=second]').waitFor()
+	return page
+}
+
+test('live commands remain separate below history and hand the open result to the exact completed row', async t => {
+	const page = await streamingLedger(t)
+	const live = page.locator('.hl-live')
+	const counter = page.locator('[data-hl-tool=terminal]')
+	assert.equal(await counter.textContent(), '1')
+	assert.deepEqual(await live.locator('code').allTextContents(), ['echo first', 'echo second'])
+	assert.match(await live.locator('.hl-wait').innerText(), /^\d+s$/)
+	assert.equal(await live.locator('.hl-spinner').count(), 1)
+	assert.equal(await live.evaluate(el => el.getAnimations({ subtree: true }).length), 0)
+	await counter.click()
+	await page.locator('.hl-toggle').click()
+	await page.locator('[data-hl-live=second]').press('Enter')
+	assert.deepEqual(await page.locator('.hl-output').allTextContents(), ['finished', 'Waiting for output…'])
+	assert.equal(await page.locator('.hl-ordinal').count(), 1, 'live goes straight to the details')
+	assert.ok(await live.evaluate(el => el.getBoundingClientRect().top >= document.querySelector('.hl-panel').getBoundingClientRect().bottom))
+	await page.evaluate(() => window.complete(1, { completedAt: Date.now() / 1000 }))
+	await page.locator('[aria-label="terminal · 2"]').waitFor()
+	assert.deepEqual(await live.locator('code').allTextContents(), ['echo second'])
+	assert.equal(await page.locator('[data-hl-live=second]').getAttribute('aria-expanded'), 'true')
+	await page.evaluate(() => window.complete(2, { result: { output: 'second result', exit_code: 0 } }))
+	await page.locator('.hl-panel .hl-output').getByText('second result').waitFor()
+	assert.equal(await page.locator('.hl-line:has([aria-expanded=true]) .hl-ordinal').textContent(), '#3')
+	assert.equal(await counter.textContent(), '3')
+	assert.equal(await live.locator('.hl-wait, .hl-depart, button').count(), 0)
+	assert.ok((await live.boundingBox()).height > 0)
+	await page.evaluate(() => window.bubble.firstElementChild.insertAdjacentHTML('beforeend', '<div class="aui-md">Next message</div>'))
+	await live.waitFor({ state: 'detached' })
+	assert.equal(await page.locator('.hl-output').textContent(), 'second result')
+})
+
+test('Desktop activity chrome does not release the reserved row; settlement keeps the selection within its turn pair', async t => {
+	const page = await streamingLedger(t)
+	await page.evaluate(() => {
+		const group = window.bubble.parentElement
+		window.pair = document.createElement('div')
+		window.pair.dataset.slot = 'aui_turn-pair'
+		group.before(window.pair)
+		window.pair.append(group)
+		window.bubble.firstElementChild.insertAdjacentHTML('beforeend', '<div data-slot="aui_turn-activity">Working</div>')
+	})
+	await page.locator('[data-hl-live=second]').click()
+	await page.evaluate(() => {
+		window.jobs = window.jobs.map(c => ({ ...c, result: { output: `output ${c.toolCallId}` }, timestamp: Date.now() / 1000 }))
+		window.bubble.draw(window.jobs)
+	})
+	await page.locator('.hl-panel .hl-output').getByText('output second').waitFor()
+	assert.ok(await page.locator('.hl-live').isVisible())
+	await page.evaluate(() => {
+		window.response()(window.jobs)
+		const saved = window.response()(window.jobs)
+		window.pair.replaceChildren(saved.parentElement)
+	})
+	await page.locator('[data-slot=aui_turn-pair] .hl-output').getByText('output second').waitFor()
+	assert.equal(await page.locator('.hl-output').count(), 1)
+	assert.equal(await page.locator('.hl-live').count(), 0)
+})
+
+test('replacing one assistant bubble keeps an open call but does not reopen a closed one', async t => {
+	const page = await streamingLedger(t)
+	await page.evaluate(() => {
+		const group = window.bubble.parentElement
+		const pair = document.createElement('div')
+		pair.dataset.slot = 'aui_turn-pair'
+		group.before(pair)
+		pair.append(group)
+		group.insertAdjacentHTML('afterbegin', '<div data-slot="aui_assistant-message-root"><div data-slot="aui_assistant-message-content">Checking</div></div>')
+		window.replaceBubble = () => {
+			const next = window.response()(window.jobs)
+			next.append(window.bubble.querySelector('[data-message-streaming]'))
+			window.bubble.replaceWith(next)
+			window.bubble = next
+		}
+	})
+	const button = page.locator('[data-hl-live=second]')
+	await button.click()
+	await page.evaluate(() => window.replaceBubble())
+	await page.waitForFunction(() => window.bubble.querySelector('[data-hl-live=second]'))
+	assert.equal(await button.getAttribute('aria-expanded'), 'true')
+	await button.click()
+	await page.evaluate(() => window.replaceBubble())
+	await page.waitForFunction(() => window.bubble.querySelector('[data-hl-live=second]'))
+	assert.equal(await button.getAttribute('aria-expanded'), 'false')
+})
+
+test('settling a multi-file edit restores the inspected file, not the first diff in the call', async t => {
+	const page = await streamingLedger(t)
+	await page.evaluate(() => {
+		const group = window.bubble.parentElement
+		window.pair = document.createElement('div')
+		window.pair.dataset.slot = 'aui_turn-pair'
+		group.before(window.pair)
+		window.pair.append(group)
+		const diff = '--- a/a.js\n+++ b/a.js\n@@ -1 +1 @@\n-old\n+one\n--- a/b.js\n+++ b/b.js\n@@ -1 +1 @@\n-old\n+two'
+		window.patchCall = { toolName: 'patch', toolCallId: 'edit', args: {}, result: { files_modified: ['/src/a.js', '/src/b.js'], diff } }
+		window.bubble.draw([window.patchCall, window.jobs[1]])
+	})
+	await page.locator('[data-hl-file="/src/b.js"]').click()
+	await page.locator('.hl-strip button').click()
+	await page.locator('.hl-output').getByText('+two', { exact: false }).waitFor()
+	await page.evaluate(() => window.pair.replaceChildren(window.response()([window.patchCall]).parentElement))
+	await page.locator('.hl-output').waitFor()
+	assert.equal(await page.locator('[data-hl-file][aria-expanded=true]').getAttribute('data-hl-file'), '/src/b.js')
+	assert.match(await page.locator('.hl-output').innerText(), /\+two/)
+})
+
+test('live array previews distinguish simultaneous descriptions and searches', async t => {
+	const page = await streamingLedger(t)
+	await page.evaluate(() => window.bubble.draw([
+		{ toolName: 'tool_describe', toolCallId: 'a', args: { names: ['alpha', 'beta'] } },
+		{ toolName: 'tool_describe', toolCallId: 'b', args: { names: ['gamma'] } },
+		{ toolName: 'hermes_tool_search', toolCallId: 'c', args: { queries: ['search messages', 'read thread'] } }
+	]))
+	await page.locator('[data-hl-live=c]').waitFor()
+	assert.deepEqual(await page.locator('.hl-live-items code').allTextContents(), ['alpha, beta', 'gamma', 'search messages, read thread'])
+})
+
+test('a folded live call stays folded; a new live edit follows its resolved file, not a pending edit counter', async t => {
+	const page = await streamingLedger(t)
+	const button = page.locator('[data-hl-live=second]')
+	await button.click()
+	await button.click()
+	await page.evaluate(() => {
+		window.jobs = window.jobs.map(c => ({ ...c, result: 'ok' }))
+		window.jobs.push({ toolCallId: 'write', toolName: 'write_file', args: { path: 'example.js', content: 'const x = 1' } })
+		window.bubble.draw(window.jobs)
+	})
+	await page.locator('[data-hl-live=write]').waitFor()
+	assert.equal(await page.locator('.hl-panel, .hl-files').count(), 0)
+	await page.locator('[data-hl-live=write]').click()
+	await page.locator('.hl-body').getByText('const x = 1').waitFor()
+	await page.evaluate(() => window.complete(3, { result: { success: true, resolved_path: '/src/example.js', diff: '@@ -0,0 +1 @@\n+const x = 1' } }))
+	await page.locator('[data-hl-file="/src/example.js"][aria-expanded=true]').waitFor()
+	assert.equal(await page.locator('.hl-strip button').getAttribute('aria-expanded'), 'true')
+	assert.match(await page.locator('.hl-output').innerText(), /\+const x = 1/)
+	await page.evaluate(() => document.querySelector('[data-message-streaming]').removeAttribute('data-message-streaming'))
+	await page.locator('.hl-live').waitFor({ state: 'detached' })
+})
+
+test('live reveals, all disclosure levels and upward exits animate without shrinking the wrapped space', async t => {
+	const page = await streamingLedger(t, 'no-preference')
+	await page.evaluate(() => {
+		window.bubble.style.width = '172px'
+		window.folds = []
+		window.exits = []
+		const animate = Element.prototype.animate
+		Element.prototype.animate = function (frames, options) {
+			if (this.matches('.hl-fold')) window.folds.push([this.parentElement.className, frames[0].gridTemplateRows])
+			if (this.closest('.hl-depart')) window.exits.push([this.textContent, frames[1].transform])
+			return animate.call(this, frames, options)
+		}
+	})
+	const second = page.locator('[data-hl-live=second]')
+	assert.equal(await second.evaluate(el => getComputedStyle(el).animationName), 'hl-reveal')
+	await page.locator('[data-hl-tool=terminal]').click()
+	await page.locator('.hl-toggle').click()
+	await second.click()
+	await page.locator('.hl-live + .hl-fold .hl-output').waitFor()
+	await second.click()
+	await page.locator('.hl-live + .hl-fold .hl-output').waitFor({ state: 'detached' })
+	const heights = () => page.locator('.hl-live').evaluate(el => [el.offsetHeight, el.querySelector('.hl-live-line').offsetHeight])
+	const [height] = await heights()
+	assert.ok(height > (await second.boundingBox()).height)
+	await page.evaluate(() => window.complete(2, { result: 'finished' }))
+	await second.waitFor({ state: 'detached' })
+	assert.deepEqual(await page.evaluate(() => window.exits), [['echo second', 'translateY(-100%)']])
+	assert.deepEqual(await page.evaluate(() => window.folds.map(([, start]) => start)), ['0fr', '0fr', '0fr', '1fr'])
+	await page.locator('.hl-depart').waitFor({ state: 'detached' })
+	const [reserved, line] = await heights()
+	assert.equal(reserved, height)
+	assert.ok(line < height)
+})
+
+for (const zoom of [0.8, 1.25]) test(`live exit stays over its wrapped slot and preserves height at zoom ${zoom}`, async t => {
+	const page = await streamingLedger(t, 'no-preference')
+	await page.evaluate(zoom => {
+		document.documentElement.style.zoom = zoom
+		window.bubble.style.width = '172px'
+		const animate = Element.prototype.animate
+		Element.prototype.animate = function (...args) {
+			const animation = animate.apply(this, args)
+			if (this.closest('.hl-depart')) animation.pause()
+			return animation
+		}
+	}, zoom)
+	const line = page.locator('.hl-live-line')
+	const second = page.locator('[data-hl-live=second]')
+	const before = await second.boundingBox()
+	const height = (await line.boundingBox()).height
+	assert.ok(height > before.height)
+	await page.evaluate(() => window.complete(2, { result: 'ok' }))
+	await page.locator('.hl-depart').waitFor()
+	const exit = await page.locator('.hl-depart').boundingBox()
+	for (const key of ['x', 'y', 'width']) assert.ok(Math.abs(before[key] - exit[key]) < 1, `${key}: ${before[key]} vs ${exit[key]}`)
+	assert.ok(Math.abs((await page.locator('.hl-live').boundingBox()).height - height) < 1)
+})
+
 test('adjacent live snapshots share one ledger, completed results, unique edits and open selection', async t => {
 	const page = await fixture(t, 'reduce')
 	await page.evaluate(() => {
@@ -471,26 +686,43 @@ test('adjacent live snapshots share one ledger, completed results, unique edits 
 		window.run = { toolName: 'terminal', toolCallId: 'run', args: { command: 'build' } }
 		window.edit = { toolName: 'patch', toolCallId: 'edit', args: { path: 'example' }, result: { diff: '@@ -1 +1 @@\n-old\n+new' } }
 		window.a = window.add([window.run, window.edit])
+		const group = window.a.parentElement
+		window.pair = document.createElement('div')
+		window.pair.dataset.slot = 'aui_turn-pair'
+		group.before(window.pair)
+		window.pair.append(group)
 	})
 	await page.locator('[data-hl-tool=terminal]').click()
 	await page.locator('.hl-toggle').click()
 	assert.match(await page.locator('.hl-output').innerText(), /Waiting/)
 	await page.evaluate(() => {
 		const done = { ...structuredClone(window.run), result: { output: 'finished', exit_code: 0 } }
-		window.b = window.add([done, structuredClone(window.edit), { ...window.run, toolCallId: 'again' }])
+		window.replay = [done, structuredClone(window.edit), { ...window.run, toolCallId: 'again' }]
+		window.b = window.add(window.replay)
 		window.b.insertAdjacentHTML('beforeend', '<span hidden data-slot="aui_message-streaming-marker" data-message-streaming="true"></span>')
 	})
 	await page.waitForFunction(() => document.querySelectorAll('[data-hermes-ledger-covered]').length === 5)
 	assert.equal(await page.locator('.hl-ledger').count(), 1)
-	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#1', '#3'])
+	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#1'])
+	assert.equal(await page.locator('[data-hl-live=again]').textContent(), 'build')
 	assert.equal(await page.locator('.hl-output').innerText(), 'finished')
 	assert.equal(await page.locator('[data-hl-file]').textContent(), 'example+1−1')
 	assert.equal(await page.getByRole('button', { name: 'Copy' }).count(), 2)
 	await page.evaluate(() => window.a.remove())
 	await page.locator('.hl-ledger').waitFor()
 	assert.equal(await page.locator('.hl-output').innerText(), 'finished')
-	await page.locator('.hl-toggle').last().click()
-	assert.match(await page.locator('.hl-output').innerText(), /Waiting/)
+	await page.locator('[data-hl-live=again]').click()
+	assert.deepEqual(await page.locator('.hl-output').allTextContents(), ['finished', 'Waiting for output…'])
+	// The first bubble disappeared, but the relocated portal still owned the selection. Closing it must supersede any remount handoff.
+	await page.locator('[data-hl-live=again]').click()
+	await page.locator('.hl-toggle').click()
+	assert.equal(await page.locator('.hl-output').count(), 0)
+	await page.evaluate(() => {
+		const saved = window.response()(window.replay.map(call => ({ ...call, result: call.result ?? 'complete' })))
+		window.pair.replaceChildren(saved.parentElement)
+	})
+	await page.locator('[aria-label="terminal · 2"]').waitFor()
+	assert.equal(await page.locator('.hl-output').count(), 0)
 	await page.evaluate(() => window.disposePlugin())
 	assert.equal(await page.locator('[data-tool-row]:visible').count(), 3)
 })
@@ -701,7 +933,7 @@ test('preview fading follows text, width and disclosure changes', async t => {
 	assert.ok(await page.locator('.hl-preview').isVisible())
 })
 
-test('a live singleton can become a list without losing selection; old digits exit down and new ones enter from above', async t => {
+test('a live singleton can become a list without losing selection; old digits exit up and new ones enter from below', async t => {
 	const page = await fixture(t)
 	await page.evaluate(() => window.draw(1))
 	await page.locator('[data-hl-tool=terminal]').click()
@@ -709,12 +941,12 @@ test('a live singleton can become a list without losing selection; old digits ex
 	await page.evaluate(() => window.draw(9, 1))
 	await page.locator('[data-hl-file=demo]').waitFor()
 	assert.equal(await page.locator('.hl-output').textContent(), 'out 0')
-	assert.deepEqual(await page.evaluate(() => window.rolls), [['9', 'translateY(-100%)', 'translateY(0)'], ['1', 'translateY(0)', 'translateY(100%)']])
+	assert.deepEqual(await page.evaluate(() => window.rolls), [['9', 'translateY(100%)', 'translateY(0)'], ['1', 'translateY(0)', 'translateY(-100%)']])
 	await page.evaluate(() => { window.rolls = []; window.draw(10, 2) })
 	await page.locator('[aria-label="terminal · 10"]').waitFor()
 	await page.locator('.hl-old').first().waitFor({ state: 'detached' })
 	assert.equal(await page.locator('[data-hl-file=demo]').textContent(), 'demo×2+2−2')
-	assert.deepEqual(await page.evaluate(() => window.rolls.filter(([, from]) => from === 'translateY(-100%)').map(([value]) => value)), ['0', '2', '2', '1'])
+	assert.deepEqual(await page.evaluate(() => window.rolls.filter(([, from]) => from === 'translateY(100%)').map(([value]) => value)), ['0', '2', '2', '1'])
 	await page.evaluate(() => window.disposePlugin())
 	assert.equal(await page.locator('[data-hermes-ledger], [data-hermes-ledger-covered]').count(), 0)
 	assert.equal(await page.locator('[data-tool-row]:visible').count(), 12)
@@ -740,7 +972,7 @@ test('a live insertion and a count increase have identical vertical travel, incl
 	await page.evaluate(() => window.drawTools([...Array(9).fill('terminal'), 'hindsight_recall', 'read_file', 'terminal', 'hindsight_reflect', 'memory']))
 	await page.locator('[data-hl-tool=memory]').waitFor()
 	const result = await page.evaluate(() => {
-		const entering = window.inspectRolls.filter(a => a.effect.getKeyframes()[0].transform?.startsWith('translateY(-'))
+		const entering = window.inspectRolls.filter(a => a.effect.getKeyframes()[0].transform === 'translateY(100%)')
 		const sample = [0, 40, 100, 160, 200].map(ms => entering.map(a => {
 			a.currentTime = ms
 			const style = getComputedStyle(a.effect.target)
@@ -759,7 +991,7 @@ test('a live insertion and a count increase have identical vertical travel, incl
 			assert.ok(Math.abs(y - frame[0][0]) < 0.02, JSON.stringify(frame))
 		}
 	}
-	assert.ok(result.sample[0][0][0] < result.sample[2][0][0] && result.sample[2][0][0] < 0)
+	assert.ok(result.sample[0][0][0] > result.sample[2][0][0] && result.sample[2][0][0] > 0)
 	assert.equal(result.sample.at(-1)[0][0], 0)
 })
 
