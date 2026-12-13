@@ -7,7 +7,7 @@ const bundle = await build({
 	stdin: {
 		resolveDir: fileURLToPath(new URL('..', import.meta.url)),
 		contents: `
-			import { Component, useEffect, useLayoutEffect, useRef, useState } from 'react'
+			import { Component, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 			import { createRoot } from 'react-dom/client'
 			import { jsx, jsxs } from 'react/jsx-runtime'
 			function ToggleRow({ label, description, checked, onChange }) {
@@ -26,7 +26,7 @@ const bundle = await build({
 			}
 			// The shell icons the settings headings use, as \`icons\` components that pass their props to an svg.
 			const icons = Object.fromEntries(['MessageSquareText', 'Wrench', 'PanelBottom'].map(name => [name, props => jsx('svg', { ...props, 'data-icon': name })]))
-			window.pluginReact = { Component, useEffect, useLayoutEffect, useRef, useState, createRoot, jsx, jsxs, ToggleRow, ListRow, SegmentedControl, icons }
+			window.pluginReact = { Component, memo, useEffect, useLayoutEffect, useRef, useState, createRoot, jsx, jsxs, ToggleRow, ListRow, SegmentedControl, icons }
 		`
 	},
 	bundle: true,
@@ -62,7 +62,7 @@ export async function activatePlugin(page, source, { disposeImmediately = false,
 		const modules = {
 			// `host` is a fixture only when a test defines window.pluginHost; otherwise it has no state atoms, as on older hosts.
 			'@hermes/plugin-sdk': moduleUrl("export const TITLEBAR_AREAS = window.ledgerFixture && { center: 'titleBar.center' }; export const MessageTextContent = ({text}) => text; export const ToggleRow = window.pluginReact.ToggleRow; export const ListRow = window.pluginReact.ListRow; export const SegmentedControl = window.pluginReact.SegmentedControl; export const icons = window.pluginReact.icons; export const usePortalShell = () => window.pluginPortalShell === true; export const host = window.pluginHost || { state: {} }; export const COMPOSER_AREAS = { actions: 'composer.actions' }; export const GHOST_ICON_BTN = 'ghost-icon-btn'"),
-			'react': moduleUrl('export const { Component, useEffect, useLayoutEffect, useRef, useState } = window.pluginReact'),
+			'react': moduleUrl('export const { Component, memo, useEffect, useLayoutEffect, useRef, useState } = window.pluginReact'),
 			'react/jsx-runtime': moduleUrl('export const jsx = window.pluginReact.jsx; export const jsxs = window.pluginReact.jsxs')
 		}
 		let root

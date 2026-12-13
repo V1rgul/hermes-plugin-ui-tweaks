@@ -41,7 +41,7 @@ def append(sid, role, *, content, tool_calls=(), **fields):
 	store.messages.append(sid, NewMessage(role=role, content=content, tool_calls=tuple(tool_calls), **fields))
 
 
-suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop")
+suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop", "patch-retry")
 for suffix in suffixes:
 	sid = SessionId(f"ui-tweaks-example-{suffix}")
 	if store.sessions.get(sid) is not None:
@@ -58,6 +58,35 @@ for suffix in suffixes:
 		append(sid, "assistant", content="", tool_calls=[{"id": "vision", "type": "function", "function": {"name": "vision_analyze", "arguments": json.dumps(args)}}])
 		append(sid, "tool", content="Image loaded into your context.\n\nQuestion: Which color?\n\nNote: Crop offset (10, 20).\n[screenshot]", tool_name="vision_analyze", tool_call_id="vision")
 		append(sid, "assistant", content="Invented vision data. No tools were executed.")
+		continue
+	if suffix == "patch-retry":
+		append(sid, "user", content="Inspect the invented version update.")
+		# The rejected request has no unified diff. Its indented removals look like Markdown bullets to Desktop.
+		patch = """*** Begin Patch
+*** Update File: plugin.js
+@@
+-	version: '0.16.4',
++	version: '0.16.5',
+*** Update File: package.json
+@@
+-	"version": "0.16.4",
++	"version": "0.16.5",
+*** Update File: package-lock.json
+@@
+-	"version": "0.16.4",
++	"version": "0.16.5",
+@@
+-			"version": "0.16.4",
++			"version": "0.16.5",
+*** End Patch"""
+		paths = [str(WORKSPACE / name) for name in ("plugin.js", "package.json", "package-lock.json")]
+		error = f"Patch validation failed (no files were modified):\n  • {paths[2]}: hunk 1 (no hint) not found — Found 2 matches for old_string. Provide more context to make it unique, or use replace_all=True. Matches:\n  L3: \"version\": \"0.16.4\",\n  L9: \"version\": \"0.16.4\","
+		retry = patch.replace(',\n@@', ',\n 	"lockfileVersion": 3,\n@@').replace(',\n*** End Patch', ',\n 			"devDependencies": {\n*** End Patch')
+		diff = "\n".join(f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-version: 0.16.4\n+version: 0.16.5" for path in paths) + "\n@@ -9 +9 @@\n-version: 0.16.4\n+version: 0.16.5"
+		for key, request, result in [("miss", patch, {"success": False, "error": error}), ("retry", retry, {"success": True, "files_modified": paths, "diff": diff})]:
+			append(sid, "assistant", content="", tool_calls=[{"id": key, "type": "function", "function": {"name": "patch", "arguments": json.dumps({"patch": request})}}])
+			append(sid, "tool", content=json.dumps(result), tool_name="patch", tool_call_id=key)
+		append(sid, "assistant", content="Invented patch retry. No tools were executed.")
 		continue
 	if suffix == "ledger":
 		append(sid, "user", content="Inspect the invented activity ledger.")

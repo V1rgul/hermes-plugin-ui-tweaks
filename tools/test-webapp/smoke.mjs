@@ -562,6 +562,30 @@ async function smoke(page, context, shot) {
 		await page.getByText('Back to activity ledger', { exact: true }).click()
 		await files.first().waitFor()
 		report.checks.push('compact ledger, cross-step counts, cumulative multi-file edits, exit codes, inline tool results, native Markdown and Shiki, raw and original views')
+		await route('/ui-tweaks-example-patch-retry')
+		await page.getByText('Invented patch retry.', { exact: false }).waitFor()
+		await openWork()
+		const lock = page.locator('[data-hl-file$="/package-lock.json"]')
+		await lock.waitFor()
+		check((await files.allTextContents()).sort().join() === 'package-lock.json!1+2−2,package.json+1−1,plugin.js+1−1' && !await page.locator('[data-hl-attempt]').count(), 'Only the failing file should own the rejected batch')
+		await lock.click()
+		await strip.nth(1).waitFor()
+		check((await strip.allTextContents()).join() === '1!,2+2−2', 'Keep the failure before the successful retry')
+		await strip.first().click()
+		await output.getByText('Found 2 matches', { exact: false }).waitFor()
+		report.patchColors = await page.locator('.hl-body').evaluate(body => {
+			const color = selector => getComputedStyle(document.querySelector(selector)).color
+			const lines = [...body.querySelectorAll('pre span')]
+			const colors = prefix => lines.filter(line => line.textContent.startsWith(prefix)).map(line => getComputedStyle(line).color)
+			return { headers: colors('*** Update File:'), additions: colors('+'), removals: colors('-'), green: color('.hl-files .hl-plus'), red: color('.hl-files .hl-minus'), plain: color('.hl-body pre') }
+		})
+		const { headers, additions, removals, green, red, plain } = report.patchColors
+		check(additions.length === 4 && removals.length === 4 && additions.every(c => c === green) && removals.every(c => c === red) && green !== red, 'Show requested additions and removals in the same colors as the ledger counters')
+		check(headers.length === 3 && headers.every(c => ![green, red, plain].includes(c)), 'Patch file headers have a distinct color')
+		await strip.nth(1).click()
+		await output.locator('.aui-shiki span[style]').first().waitFor()
+		check(!(await output.innerText()).includes('plugin.js'), 'The confirmed retry still shows just the selected diff')
+		report.checks.push('multi-file validation failure, colored patch input, successful retry')
 		await route('/ui-tweaks-example-vision-crop')
 		await page.getByText('Invented vision data.', { exact: false }).waitFor()
 		await openWork()

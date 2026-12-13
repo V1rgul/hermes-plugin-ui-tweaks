@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { host, ListRow, ToggleRow } from '@hermes/plugin-sdk'
-import { Component, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Component, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 /** Customize chat presentation without changing preview documents or stored messages. */
@@ -1018,15 +1018,42 @@ function toolName(part, inner) {
 	return part.innerToolName || inner?.name || part.toolName
 }
 
-// A rejected multi-file patch is one attempt, not one failure per header. Never infer a target from the error text.
-function requestedEditPath(args) {
-	if (typeof args.patch !== 'string') return typeof args.path === 'string' && args.path.trim() ? args.path : null
+// Only Hermes's validation bullets identify the rejected file. Match excerpts and hints can mention unrelated paths.
+function rejectedPatchPath(error) {
+	if (typeof error !== 'string' || !error.startsWith('Patch validation failed (no files were modified):')) return null
 	let path = null
-	for (const [, action, target] of args.patch.matchAll(/^\*\*\*[ \t]*(Update|Add|Delete|Move)[ \t]+File:(.*)$/gm)) {
-		if (action === 'Move' || (path && path !== target.trim())) return null
-		path = target.trim()
+	for (const [, diagnostic] of error.matchAll(/^  • (.*)$/gm)) {
+		// A POSIX filename can contain “: ”. Prefer the parser's hunk marker; otherwise require a unique boundary.
+		const hunk = diagnostic.search(/: (?:hunk \d+ (?:\(no hint\)|')|addition-only hunk )/)
+		const separator = hunk < 0 ? diagnostic.indexOf(': ') : hunk
+		if (separator <= 0 || (hunk < 0 && separator !== diagnostic.lastIndexOf(': '))) return null
+		const file = diagnostic.slice(0, separator)
+		if (path && path !== file) return null
+		path = file
 	}
 	return path
+}
+
+function requestedEditPath(args, error) {
+	if (typeof args.patch !== 'string') return typeof args.path === 'string' && args.path.trim() ? args.path : null
+	const rejected = rejectedPatchPath(error)
+	const paths = new Set()
+	for (const [, action, target] of args.patch.matchAll(/^\*\*\*[ 	]*(Update|Add|Delete|Move)[ 	]+File:(.*)$/gm)) {
+		if (action === 'Move') {
+			if (!rejected) return null
+			for (const file of target.split('->')) paths.add(file.trim())
+		} else paths.add(target.trim())
+		if (paths.size > 1 && !rejected) return null
+	}
+	// Keep the gateway's validated path for both single and batch failures so mixed retries share one history.
+	if (rejected) {
+		const reported = rejected.replaceAll('\\', '/')
+		for (const path of paths) {
+			const file = path.replaceAll('\\', '/').replace(/^\.\//, '')
+			if (file && (reported === file || reported.endsWith(`/${file}`))) return rejected
+		}
+	}
+	return paths.size === 1 ? paths.values().next().value : null
 }
 
 export function ledgerCall(part) {
@@ -1040,7 +1067,7 @@ export function ledgerCall(part) {
 	}
 	const failed = !!(part.isError || part.interrupted || result.success === false || result.error)
 	const image = failed ? null : ledgerImage(name, args, result)
-	const target = name === 'patch' || name === 'write_file' ? requestedEditPath(args) : null
+	const target = name === 'patch' || name === 'write_file' ? requestedEditPath(args, result.error) : null
 	return { id: part.toolCallId, name, args, result, part, failed, image, target, edits: ledgerEdits(name, args, result, failed) }
 }
 
@@ -1549,16 +1576,26 @@ function ledgerExit(call) {
 		: jsx('span', { title: 'No recorded exit code', children: '—' })
 }
 
+// Desktop can classify an indented V4A patch as a Markdown list, bypassing its diff highlighter.
+const PatchPreview = memo(function PatchPreview({ text }) {
+	if (text.length > 100000) return jsx('pre', { children: text })
+	return jsx('pre', { className: 'hl-patch', children: text.split(/(\n)/).map((line, index) => {
+		const className = line.startsWith('+') ? 'hl-plus' : line.startsWith('-') ? 'hl-minus'
+			: line.startsWith('***') || line.startsWith('@@') ? 'hl-patch-header' : null
+		return className ? jsx('span', { className, children: line }, index) : line
+	}) })
+})
+
 function CallDetails({ call, edit, showOriginal }) {
 	const [raw, setRaw] = useState(false)
 	const { name, args, part } = call
 	const input = args.code ?? args.patch ?? args.content
-	const language = name === 'write_file' ? fileLanguage(args.path) : name === 'patch' ? 'diff' : 'python'
+	const language = name === 'write_file' ? fileLanguage(args.path) : 'python'
 	return jsxs('div', { className: 'hl-details', children: [
 		jsx('div', { className: 'hl-body', children: raw
 			? jsx('pre', { children: ledgerText({ args: part.args, result: part.result, metadata: part.toolResultMetadata }) })
 			: jsxs('div', { children: [
-				isStrip(name) && !call.result.diff && !call.result.inline_diff && typeof input === 'string' && richText(input, language),
+				isStrip(name) && !call.result.diff && !call.result.inline_diff && typeof input === 'string' && (name === 'patch' ? jsx(PatchPreview, { text: input }) : richText(input, language)),
 				jsx('div', { className: 'hl-output', children: ledgerResult(call, edit) }),
 				(call.result.truncated || call.result.stdout_truncated) && jsx('div', { children: 'Truncated by the tool' }),
 				part.resultTruncated && jsx('button', { type: 'button', onClick: showOriginal, children: 'Limited preview · open Desktop rows for full output' })
@@ -2038,6 +2075,7 @@ ${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: n
 .hl-tools + .hl-files::before { content: ''; position: absolute; inset-inline-start: -20px; inset-block-start: 0.25em; height: 1em; border-inline-start: 1px solid currentColor; opacity: .6 }
 .hl-files button[data-hl-file] { column-gap: 4px }
 .hl-failed { color: var(--ui-orange, #ef993f) }
+.hl-patch-header { color: var(--ui-accent, var(--ui-text-primary)) }
 .hl-delta, .hl-number, .hl-files button > span:not(:first-child) { flex: none; white-space: nowrap }
 .hl-delta > span, .hl-files button > span { display: inline-flex; gap: 0 }
 .hl-files button > .hl-delta, .hl-delta { column-gap: 2px }
@@ -3263,7 +3301,7 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, tool activity ledgers and foldable trees, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.17.0',
+	version: '0.17.1',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences

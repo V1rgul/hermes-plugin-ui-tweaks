@@ -228,6 +228,62 @@ test('failed edits stay with their file through retries without adding lines or 
 	assert.match(await page.locator('.hl-output').textContent(), /-old\n\+new/)
 })
 
+test('only attribute a rejected batch to a single validated patch target, not filenames in diagnostics', async t => {
+	const page = await fixture(t)
+	const targets = await page.evaluate(() => {
+		const patch = '*** Begin Patch\n*** Update File: a/file.txt\n@@\n-old\n+new\n*** Delete File: b/file.txt\n*** End Patch'
+		const first = '  • /repo/a/file.txt: hunk 1 (no hint) not found'
+		const second = '  • /repo/b/file.txt: file not found for deletion'
+		return [first + '\n  L3: b/file.txt: missing', first + '\n' + first, second, first + '\n' + second, '  • /repo/other/file.txt: missing', '  • file.txt: missing'].map(message => {
+			const error = `Patch validation failed (no files were modified):\n${message}`
+			const { ledgerCall, ledgerSummary } = window.pluginExports
+			const { files, attempts } = ledgerSummary([ledgerCall({ toolName: 'patch', args: { patch }, result: { error } })])
+			return [...files.keys(), ...(attempts.get('failed') || []).map(() => 'unattributed')]
+		})
+	})
+	assert.deepEqual(targets, [['/repo/a/file.txt'], ['/repo/a/file.txt'], ['/repo/b/file.txt'], ['unattributed'], ['unattributed'], ['unattributed']])
+})
+
+test('batch and single-file validation failures share the confirmed retry history', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const lock = '*** Update File: package-lock.json\n@@\n-old\n+new'
+		const batch = `*** Begin Patch\n*** Update File: plugin.js\n@@\n-first\n+second\n${lock}\n*** End Patch`
+		const error = 'Patch validation failed (no files were modified):\n  • /repo/package-lock.json: hunk 1 (no hint) not found'
+		const result = { files_modified: ['/repo/plugin.js', '/repo/package-lock.json'], diff: '--- a/plugin.js\n+++ b/plugin.js\n@@ -1 +1 @@\n-first\n+second\n--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1 +1 @@\n-old\n+new' }
+		window.drawParts([
+			{ toolCallId: 'batch', toolName: 'patch', args: { patch: batch }, result: { error } },
+			{ toolCallId: 'single', toolName: 'patch', args: { patch: `*** Begin Patch\n${lock}\n*** End Patch` }, result: { error } },
+			{ toolCallId: 'retry', toolName: 'patch', args: { patch: batch }, result }
+		])
+	})
+	await page.locator('[data-hl-file="/repo/package-lock.json"]').click()
+	assert.deepEqual(await page.locator('[data-hl-file]').allTextContents(), ['package-lock.json!2+1−1', 'plugin.js+1−1'])
+	assert.deepEqual(await page.locator('.hl-strip button').allTextContents(), ['1!', '2!', '3+1−1'])
+})
+
+test('a colon in a validated path does not blame a shorter filename', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => {
+		const patch = '*** Begin Patch\n*** Update File: notes\n@@\n-a\n+b\n*** Update File: notes: draft.md\n@@\n-c\n+d\n*** End Patch'
+		const error = 'Patch validation failed (no files were modified):\n  • /repo/notes: draft.md: hunk 1 (no hint) not found'
+		window.drawParts([{ toolCallId: 'miss', toolName: 'patch', args: { patch }, result: { error } }])
+	})
+	assert.equal(await page.locator('[data-hl-file]').textContent(), 'notes: draft.md!1')
+})
+
+test('rejected patch input preserves literal text and colors file headers, additions and removals', async t => {
+	const page = await fixture(t, 'reduce')
+	const patch = '*** Begin Patch\n*** Update File: plugin.js\n@@\n-\tversion: \'0.16.4\',\n+\tversion: \'0.16.5\',\n <img src=x>\n*** End Patch'
+	await page.evaluate(patch => window.drawParts([{ toolCallId: 'miss', toolName: 'patch', args: { patch }, result: { error: 'Rejected' } }]), patch)
+	await page.locator('[data-hl-file]').click()
+	await page.locator('.hl-strip button').click()
+	const body = page.locator('.hl-body')
+	assert.equal(await body.locator('img').count(), 0)
+	assert.deepEqual(await body.locator('.hl-minus, .hl-plus').allTextContents(), ["-\tversion: '0.16.4',", "+\tversion: '0.16.5',"])
+	assert.equal(await body.locator('pre').first().textContent(), patch)
+})
+
 test('a live ledger follows narration at the response gap without losing the previous message actions', async t => {
 	const page = await fixture(t, 'reduce')
 	await page.addStyleTag({ content: `
