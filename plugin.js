@@ -947,6 +947,17 @@ function toolName(part, inner) {
 	return part.innerToolName || inner?.name || part.toolName
 }
 
+// A rejected multi-file patch is one attempt, not one failure per header. Never infer a target from the error text.
+function requestedEditPath(args) {
+	if (typeof args.patch !== 'string') return typeof args.path === 'string' && args.path.trim() ? args.path : null
+	let path = null
+	for (const [, action, target] of args.patch.matchAll(/^\*\*\*[ \t]*(Update|Add|Delete|Move)[ \t]+File:(.*)$/gm)) {
+		if (action === 'Move' || (path && path !== target.trim())) return null
+		path = target.trim()
+	}
+	return path
+}
+
 export function ledgerCall(part) {
 	const inner = innerCall(part)
 	const name = toolName(part, inner)
@@ -958,15 +969,30 @@ export function ledgerCall(part) {
 	}
 	const failed = !!(part.isError || part.interrupted || result.success === false || result.error)
 	const image = failed ? null : ledgerImage(name, args, result)
-	return { id: part.toolCallId, name, args, result, part, failed, image, edits: ledgerEdits(name, args, result, failed) }
+	const target = name === 'patch' || name === 'write_file' ? requestedEditPath(args) : null
+	return { id: part.toolCallId, name, args, result, part, failed, image, target, edits: ledgerEdits(name, args, result, failed) }
 }
 
 export function ledgerSummary(calls) {
 	const groups = new Map(), files = new Map(), attempts = new Map()
+	// A retry can resolve the rejected request's relative path. Only trust an unambiguous single-file mapping in this run.
+	const resolved = new Map()
+	for (const { target, edits } of calls) {
+		if (!target || edits.length !== 1) continue
+		const { path } = edits[0]
+		resolved.set(target, resolved.has(target) && resolved.get(target) !== path ? null : path)
+	}
+	function fileFor(path) {
+		if (!files.has(path)) files.set(path, { path, plus: 0, minus: 0, calls: [], edits: new Map() })
+		return files.get(path)
+	}
 	for (const call of calls) {
-		// An edit lives only on the file side. No confirmed path must not look like a changed file or make the call inaccessible.
 		if (!call.edits.length) {
 			if (call.name === 'patch' || call.name === 'write_file') {
+				if (call.failed && call.target) {
+					fileFor(resolved.get(call.target) || call.target).calls.push(call)
+					continue
+				}
 				const state = call.failed ? 'failed' : call.part.result == null && !call.part.completedAt ? 'pending' : 'unconfirmed'
 				if (!attempts.has(state)) attempts.set(state, [])
 				attempts.get(state).push(call)
@@ -980,15 +1006,15 @@ export function ledgerSummary(calls) {
 			group.counts.set(call.name, (group.counts.get(call.name) || 0) + 1)
 		}
 		for (const edit of call.edits) {
-			if (!files.has(edit.path)) files.set(edit.path, { path: edit.path, plus: 0, minus: 0, edits: [] })
-			const file = files.get(edit.path)
+			const file = fileFor(edit.path)
 			file.plus += edit.plus ?? 0
 			file.minus += edit.minus ?? 0
 			file.unknown ||= edit.unknown
-			file.edits.push({ call, edit })
+			file.calls.push(call)
+			file.edits.set(call, edit)
 		}
 	}
-	return { groups, files, attempts }
+	return { groups, files, attempts, resolved }
 }
 
 // Only the selected Tabler outlines travel with the single-file plugin. The same geometry in both shells avoids SDK aliases that draw identical icons.
@@ -1485,7 +1511,7 @@ function LedgerPreview({ call, text, open, observer }) {
 function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
 	const [selected, select] = useState(null)
 	const choose = id => select(active => active === id ? null : id)
-	const detail = call => call && jsx(CallDetails, { call, edit: file?.edits.find(item => item.call === call)?.edit, showOriginal }, call.id)
+	const detail = call => call && jsx(CallDetails, { call, edit: file?.edits.get(call), showOriginal }, call.id)
 	const current = calls.find(call => call.id === selected)
 	// The open disclosure belongs to the call, not necessarily the first bubble in a merged run.
 	const anchor = current?.id ?? calls[0]?.id
@@ -1498,12 +1524,12 @@ function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
 	if (strip) {
 		return jsxs('div', { className: 'hl-level', children: [
 			jsx('div', { className: 'hl-strip', children: calls.map((call, index) => {
-				const label = callPreview(call)
-				const edit = file ? file.edits[index].edit : call.edits.length === 1 ? call.edits[0] : null
+				const label = file && call.failed ? `Failed edit: ${file.path}` : callPreview(call)
+				const edit = file ? file.edits.get(call) : call.edits.length === 1 ? call.edits[0] : null
 				const text = isLabel(name) ? label : index + 1
 				if (name === 'browser_vault' || (isLabel(name) && call.part.result == null && !call.failed)) return jsx('span', { children: text }, call.id)
 				return jsxs('button', { type: 'button', title: label, 'aria-expanded': call === current, onClick: () => choose(call.id), children: [
-					text, edit && delta(edit), name === 'execute_code' && ledgerExit(call), call.failed && ' !'
+					text, edit && delta(edit), name === 'execute_code' && ledgerExit(call), call.failed && (file ? jsx('span', { className: 'hl-failed', children: '!' }) : ' !')
 				] }, call.id)
 			}) }),
 			jsx(LedgerFold, { children: detail(current) })
@@ -1588,7 +1614,7 @@ function ActivityLedger({ item }) {
 	const { selected, toggle, panel } = useLedgerSelection()
 	const [original, showOriginal] = useState(false)
 	const firstMount = useRef(entry.live)
-	const { groups, files, attempts } = ledgerSummary(calls)
+	const { groups, files, attempts, resolved } = ledgerSummary(calls)
 	const names = new Set(), duplicates = new Set()
 	for (const path of files.keys()) {
 		if (names.has(leaf(path))) duplicates.add(leaf(path))
@@ -1602,18 +1628,23 @@ function ActivityLedger({ item }) {
 		return () => { for (const block of blocks) block.removeAttribute('data-hermes-ledger-covered') }
 	}, [blocks, original])
 	if (original) return jsx('button', { type: 'button', onClick: () => showOriginal(false), children: 'Back to activity ledger' })
-	const file = selected?.startsWith('file:') ? files.get(selected.slice(5)) : null
+	// Keep an open failure selected when the retry supplies the absolute path.
+	const selectedPath = selected?.startsWith('file:') ? selected.slice(5) : null
+	const file = files.get(selectedPath) || files.get(resolved.get(selectedPath))
 	const attempt = selected?.startsWith('attempt:') ? attempts.get(selected.slice(8)) : null
 	const family = groups.get(selected)?.family
-	const group = file ? file.edits.map(edit => edit.call) : attempt || groups.get(selected)?.calls
+	const group = file?.calls || attempt || groups.get(selected)?.calls
 	return jsxs('div', { className: 'hl-ledger', 'data-tall': tall || undefined, children: [
 		jsxs(LedgerHeader, { calls, live: firstMount.current, children: [
 			groups.size > 0 && jsx('div', { className: 'hl-tools', children: ledgerCounters(groups, selected, toggle) }),
 			(files.size > 0 || attempts.size > 0) && jsxs('div', { className: 'hl-files', children: [[...files].map(([path, value]) => {
 				const short = leaf(path)
-				return jsxs('button', { type: 'button', 'data-hl-file': path, title: path, 'aria-expanded': value === file, onClick: event => toggle(`file:${path}`, event.currentTarget), children: [
+				const applied = value.edits.size, failed = value.calls.length - applied
+				return jsxs('button', { type: 'button', 'data-hl-file': path, title: path, 'aria-expanded': value === file, onClick: event => toggle(value === file ? selected : `file:${path}`, event.currentTarget), children: [
 					jsx('span', { children: duplicates.has(short) ? path : short }),
-					value.edits.length > 1 && jsxs('span', { className: 'hl-times', children: ['×', number(value.edits.length)] }), delta(value)
+					applied > 1 && jsxs('span', { className: 'hl-times', children: ['×', number(applied)] }),
+					failed > 0 && jsxs('span', { className: 'hl-times hl-failed', title: `${failed} failed edit${failed === 1 ? '' : 's'}`, children: ['!', number(failed)] }),
+					applied > 0 && delta(value)
 				] }, path)
 			}), Array.from(attempts, ([state, list]) => {
 				const key = `attempt:${state}`
@@ -1923,9 +1954,11 @@ ${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: n
 .hl-files { position: relative; column-gap: 9px }
 /* The separator lives in the gap: clipping the parent also removes it when the whole file group wraps. */
 .hl-tools + .hl-files::before { content: ''; position: absolute; inset-inline-start: -20px; inset-block-start: 0.25em; height: 1em; border-inline-start: 1px solid currentColor; opacity: .6 }
-.hl-files button, .hl-delta { column-gap: 2px }
+.hl-files button[data-hl-file] { column-gap: 4px }
+.hl-failed { color: var(--ui-orange, #ef993f) }
 .hl-delta, .hl-number, .hl-files button > span:not(:first-child) { flex: none; white-space: nowrap }
 .hl-delta > span, .hl-files button > span { display: inline-flex; gap: 0 }
+.hl-files button > .hl-delta, .hl-delta { column-gap: 2px }
 .hl-number { display: inline-flex; gap: 0; vertical-align: top }
 .hl-plus { color: var(--ui-green, #37ad79) }
 .hl-minus { color: var(--ui-red, #e16770) }
@@ -3148,7 +3181,7 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, tool activity ledgers and foldable trees, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.16.3',
+	version: '0.16.4',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences

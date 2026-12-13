@@ -196,6 +196,38 @@ test('an edits-only run has no duplicate counter or empty tool column', async t 
 	assert.match(await page.locator('.hl-output').textContent(), /-old\n\+new/)
 })
 
+test('failed edits stay with their file through retries without adding lines or successful edits', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const patch = '*** Begin Patch\n*** Update File: docs/demo.md\n@@\n-old\n+new\n*** End Patch'
+		const result = { success: true, files_modified: ['/repo/docs/demo.md'], diff: '@@ -1 +1 @@\n-old\n+new' }
+		const calls = [
+			{ toolCallId: 'miss', toolName: 'patch', args: { patch }, result: { error: 'First miss' } },
+			{ toolCallId: 'retry', toolName: 'patch', args: { patch }, result },
+			{ toolCallId: 'write', toolName: 'write_file', args: { path: '/repo/docs/demo.md' }, result: { error: 'Write rejected' } },
+			{ toolCallId: 'again', toolName: 'patch', args: { path: '/repo/docs/demo.md' }, result },
+			{ toolCallId: 'other', toolName: 'patch', args: { path: 'other/demo.md' }, result: { success: false } },
+			{ toolCallId: 'batch', toolName: 'patch', args: { patch: '*** Begin Patch\n*** Update File: a\n*** Delete File: b\n*** End Patch' }, result: { error: 'Batch rejected' } }
+		]
+		window.drawParts(calls.slice(0, 1))
+		window.retry = () => window.drawParts(calls)
+	})
+	const files = page.locator('[data-hl-file]')
+	await files.first().click()
+	const strip = page.locator('.hl-strip button')
+	await strip.first().click()
+	await page.evaluate(() => window.retry())
+	await files.nth(1).waitFor()
+	assert.match(await page.locator('.hl-output').textContent(), /First miss/)
+	assert.deepEqual(await files.allTextContents(), ['/repo/docs/demo.md×2!2+2−2', 'other/demo.md!1'])
+	assert.equal(await page.locator('[data-hl-attempt=failed]').textContent(), '1 failed edit')
+	assert.deepEqual(await strip.allTextContents(), ['1!', '2+1−1', '3!', '4+1−1'])
+	await strip.nth(2).click()
+	assert.match(await page.locator('.hl-output').textContent(), /Write rejected/)
+	await strip.nth(1).click()
+	assert.match(await page.locator('.hl-output').textContent(), /-old\n\+new/)
+})
+
 test('a live ledger follows narration at the response gap without losing the previous message actions', async t => {
 	const page = await fixture(t, 'reduce')
 	await page.addStyleTag({ content: `
@@ -636,7 +668,7 @@ test('use confirmed hunks, not requested edits, and never invent a count for mis
 			{ toolName: 'tool_call', args: { calls: [{ name: 'process_manage', arguments: { action: 'poll' } }] } }
 		]
 		const { files, groups, attempts } = ledgerSummary(changes.map(ledgerCall))
-		return [[...files.values()].map(f => [f.path, f.edits.length, f.unknown ? '?' : [f.plus, f.minus]]), [...groups.keys()], attempts.get('failed').map(c => c.name)]
+		return [[...files.values()].map(f => [f.path, f.edits.size, f.unknown ? '?' : [f.plus, f.minus]]), [...groups.keys()], attempts.get('failed').map(c => c.name)]
 	})
 	assert.deepEqual(result, [[['demo', 2, [2, 2]], ['short', 1, '?'], ['unknown', 1, '?'], ['/root/notes', 1, [1, 0]], ['created', 1, [2, 0]], ['removed', 1, [0, 1]]], ['process_manage'], ['patch']])
 })
