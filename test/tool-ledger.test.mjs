@@ -628,6 +628,63 @@ test('reduced motion disables digit and fold animations; unknown native rows res
 	assert.equal(await page.locator('[data-tool-row]:visible').count(), 4)
 })
 
+test('Web Extract lists one expandable row per call with its requested URLs together', async t => {
+	const page = await fixture(t, 'reduce')
+	const urls = ['https://example.org/a?x=1&y=2', 'https://example.org/b']
+	await page.evaluate(urls => window.drawParts([
+		{ toolName: 'web_extract', toolCallId: 'one', args: { urls: [urls[0]] }, result: { results: [{ url: 'https://example.org/redirect' }] } },
+		{ toolName: 'web_extract', toolCallId: 'many', args: { urls: [{ url: urls[0], title: 'Search hit' }, { href: urls[1] }] }, result: { results: urls.map(url => ({ url })) } }
+	]), urls)
+	await page.locator('[data-hl-tool=web_extract]').click()
+	const rows = page.locator('.hl-level > div:has(> .hl-line)')
+	assert.deepEqual(await rows.locator('.hl-preview').allTextContents(), [urls[0], urls.join(', ')])
+	const [first, second] = await rows.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()))
+	assert.ok(second.top >= first.bottom)
+	assert.equal(await page.locator('.hl-output').count(), 0)
+	await rows.first().locator('.hl-toggle').click()
+	assert.match(await rows.first().locator('.hl-output').textContent(), /redirect/)
+	await rows.last().locator('.hl-toggle').click()
+	assert.equal(await rows.first().locator('.hl-output').count(), 0)
+	const batch = await rows.last().locator('.hl-output').textContent()
+	for (const url of urls) assert.ok(batch.includes(url))
+	await rows.last().locator('.hl-toggle').click()
+	assert.equal(await page.locator('.hl-output').count(), 0)
+})
+
+test('failed Web Extract calls remain identifiable before opening the error', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ toolName: 'web_extract', toolCallId: 'failure', args: { urls: ['https://example.org'] }, result: { error: 'Provider disabled' } }
+	]))
+	await page.locator('[data-hl-tool=web_extract]').click()
+	assert.equal(await page.locator('.hl-line .hl-failed').isVisible(), true)
+	await page.getByRole('button', { name: /Failed.*example\.org/ }).click()
+	assert.equal(await page.locator('.hl-output').textContent(), 'Provider disabled')
+})
+
+test('Web Extract highlights full results and both saved and live JSON previews', async t => {
+	const page = await fixture(t, 'reduce')
+	const url = 'https://example.org/article'
+	const result = { results: [{ url, title: 'Article', content: '# Heading\n**bold**' }] }
+	const preview = JSON.stringify(result).split('**bold**')[0]
+	await page.evaluate(({ url, result, preview }) => window.drawParts([
+		{ toolName: 'web_extract', toolCallId: 'full', args: { urls: [url] }, result },
+		{ toolName: 'web_extract', toolCallId: 'cut', args: { urls: [url] }, result: preview, resultTruncated: true },
+		{ toolName: 'web_extract', toolCallId: 'live', args: { urls: [url] }, result: JSON.stringify({ output: preview, truncated: true }) }
+	]), { url, result, preview })
+	await page.locator('[data-hl-tool=web_extract]').click()
+	const calls = page.locator('.hl-toggle')
+	const output = page.locator('.hl-output')
+	await calls.first().click()
+	assert.equal(await output.textContent(), '```json\n' + JSON.stringify(result, null, 2) + '\n```')
+	await calls.nth(1).click()
+	assert.equal(await output.textContent(), '```json\n' + preview + '\n```')
+	assert.ok(await page.getByRole('button', { name: /Limited preview/ }).isVisible())
+	await calls.last().click()
+	assert.equal(await output.textContent(), '```json\n' + preview + '\n```')
+	assert.ok(await page.getByText('Truncated by the tool').isVisible())
+})
+
 test('vision keeps only plain analysis or coordinate notes below the image, including a truncated live receipt', async t => {
 	const page = await fixture(t, 'reduce')
 	const note = 'Note: Crop offset (10, 20).'
