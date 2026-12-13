@@ -1390,6 +1390,11 @@ function ledgerImage(name, args, result) {
 	return /^(?:https?:\/\/|\/(?![/\\]|%2f|%5c)|~\/|[a-z]:[\\/]|file:\/\/\/[^/\\])/i.test(path) ? path : null
 }
 
+// Only Desktop's native rows can resolve split-tile paths or display data URLs outside the message renderer.
+function needsNativeImage(row, image) {
+	return image && (/^data:/i.test(image) || row.closest('[data-chat-surface]')?.dataset.sessionAnchor !== 'workspace')
+}
+
 function imageCaption({ name, args, result }, output) {
 	if (result.already_in_context) return ''
 	// Live results can still carry image bytes. The gateway may cut the JSON inside the image, after the complete text part.
@@ -1425,7 +1430,7 @@ function ledgerResult(call, edit) {
 		] })
 	}
 	const value = result.diff || result.inline_diff || (result.result ?? part.result)
-	const output = result.output != null ? [result.output, result.error].filter(Boolean).map(ledgerText).join('\n') : result.content ?? result.matches_text ?? result.analysis ?? result.error ?? value
+	const output = result.output != null ? [result.output, result.stderr, result.error].filter(Boolean).map(ledgerText).join('\n') : result.content ?? result.matches_text ?? result.analysis ?? result.error ?? value
 	if (call.image) {
 		// The SDK exposes Desktop's gateway-aware, zoomable viewer through MessageTextContent. Only the image goes through it, never the instructions or response.
 		// Use Desktop's encoded file link so its citation cleanup cannot change chart[1].png into chart.png.
@@ -1586,7 +1591,60 @@ const PatchPreview = memo(function PatchPreview({ text }) {
 	}) })
 })
 
-function CallDetails({ call, edit, showOriginal }) {
+// The SDK doesn't export loadFullToolOutput. Use the owning ToolEntry's Show all action, so Desktop handles the tile, profile, in-flight request and cache. Even a closed ToolDrawerBody receives its ToolEntryBody element.
+function savedOutput(row, part) {
+	if (!row.isConnected || !part.resultRowId) return null
+	const key = Object.keys(row).find(key => key.startsWith('__reactProps$'))
+	const body = row[key]?.children?.[1]?.props?.children?.props
+	const current = body?.part
+	return current?.resultRowId === part.resultRowId && current.toolCallId === part.toolCallId && current.toolName === part.toolName && typeof body.isTruncatedPreview === 'boolean' ? body : null
+}
+
+function SavedCallDetails(props) {
+	const { row, part } = props.call
+	const loading = useRef(null)
+	const [output, setOutput] = useState(null)
+	const [attempt, retry] = useState(0)
+	useLayoutEffect(() => {
+		function loaded(fullPart) {
+			const call = ledgerCall(fullPart)
+			// A screenshot path may appear only after the preview cutoff. Keep the text and Raw, but don't resolve it in another session.
+			if (needsNativeImage(row, call.image)) call.image = null
+			setOutput({ call })
+		}
+		const initial = savedOutput(row, part)
+		if (!initial) { setOutput({ unavailable: true }); return }
+		if (!initial.isTruncatedPreview) return loaded(initial.part)
+		if (typeof initial.onShowAll !== 'function') { setOutput({ unavailable: true }); return }
+		setOutput(null)
+		if (!initial.previewLoading) initial.onShowAll()
+		// Show all returns void and a closed drawer commits new props without a DOM mutation. Check only this row while the request is pending.
+		const deadline = performance.now() + 60000
+		let delay = 32
+		function check() {
+			// An outgoing fold retains its children until the animation finishes or reverses.
+			if (loading.current?.closest('.hl-fold[inert]')) { timer = setTimeout(check, 100); return }
+			const body = savedOutput(row, part)
+			if (!body) setOutput({ unavailable: true })
+			else if (!body.isTruncatedPreview) loaded(body.part)
+			else if ((body !== initial && body.previewError) || performance.now() >= deadline) setOutput({ failed: true })
+			else {
+				delay = Math.min(delay * 2, 250)
+				timer = setTimeout(check, delay)
+			}
+		}
+		let timer = setTimeout(check, delay)
+		return () => clearTimeout(timer)
+	}, [row, part, attempt])
+	if (!output) return jsx('div', { role: 'status', ref: loading, children: 'Loading full output…' })
+	if (output.call) return jsx(CallDetails, { ...props, call: output.call })
+	return jsxs('div', { children: [
+		output.failed ? jsx('button', { type: 'button', onClick: () => retry(n => n + 1), children: 'Could not load full output · Retry' }) : jsx('div', { children: 'Full output unavailable' }),
+		jsx(CallDetails, props)
+	] })
+}
+
+const CallDetails = memo(function CallDetails({ call, edit, showOriginal }) {
 	const [raw, setRaw] = useState(false)
 	const { name, args, part } = call
 	const input = args.code ?? args.patch ?? args.content
@@ -1597,15 +1655,14 @@ function CallDetails({ call, edit, showOriginal }) {
 			: jsxs('div', { children: [
 				isStrip(name) && !call.result.diff && !call.result.inline_diff && typeof input === 'string' && (name === 'patch' ? jsx(PatchPreview, { text: input }) : richText(input, language)),
 				jsx('div', { className: 'hl-output', children: ledgerResult(call, edit) }),
-				(call.result.truncated || call.result.stdout_truncated) && jsx('div', { children: 'Truncated by the tool' }),
-				part.resultTruncated && jsx('button', { type: 'button', onClick: showOriginal, children: 'Limited preview · open Desktop rows for full output' })
+				(call.result.truncated || call.result.stdout_truncated) && jsx('div', { children: 'Truncated by the tool' })
 			] }) }),
 		jsxs('div', { className: 'hl-actions', children: [
 			jsx('button', { type: 'button', title: 'Raw input and output', 'aria-pressed': raw, onClick: () => setRaw(!raw), children: '{}' }),
-			jsx('button', { type: 'button', title: 'Show original Desktop rows', onClick: showOriginal, children: '↳' })
+			jsx('button', { type: 'button', title: 'Show original Desktop rows', onClick: () => showOriginal(true), children: '↳' })
 		] })
 	] })
-}
+})
 
 // ResizeObserver delivers initial sizes before paint. Read the whole batch before toggling masks, including after a text-only change.
 function measurePreviews(entries) {
@@ -1628,7 +1685,7 @@ function LedgerPreview({ call, text, open, observer }) {
 function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
 	const [selected, select] = useState(null)
 	const choose = id => select(active => active === id ? null : id)
-	const detail = call => call && jsx(CallDetails, { call, edit: file?.edits.get(call), showOriginal }, call.id)
+	const detail = call => call && jsx(call.part.resultTruncated ? SavedCallDetails : CallDetails, { call, edit: file?.edits.get(call), showOriginal }, call.id)
 	const current = calls.find(call => call.id === selected)
 	// The open disclosure belongs to the call, not necessarily the first bubble in a merged run.
 	const anchor = current?.id ?? calls[0]?.id
@@ -1774,7 +1831,7 @@ function ActivityLedger({ item }) {
 		] }),
 		jsx(LedgerFold, { children: group && jsxs('div', { className: 'hl-panel', ref: panel, children: [
 			!file && !attempt && !family && !operationPath(selected) && jsx('div', { children: selected }),
-			jsx(LedgerCalls, { item, calls: group, file, family, name: selected, showOriginal: () => showOriginal(true) }, selected)
+			jsx(LedgerCalls, { item, calls: group, file, family, name: selected, showOriginal }, selected)
 		] }) })
 	] })
 }
@@ -1800,7 +1857,7 @@ class LedgerBoundary extends Component {
 function sameLedgerPart(a, b) {
 	if (!a || !b) return false
 	return a === b || a.toolCallId === b.toolCallId && a.toolName === b.toolName && a.innerToolName === b.innerToolName &&
-		a.args === b.args && a.result === b.result && a.toolResultMetadata === b.toolResultMetadata && a.resultTruncated === b.resultTruncated &&
+		a.args === b.args && a.result === b.result && a.toolResultMetadata === b.toolResultMetadata && a.resultTruncated === b.resultTruncated && a.resultRowId === b.resultRowId &&
 		a.completedAt === b.completedAt && a.isError === b.isError && a.interrupted === b.interrupted
 }
 
@@ -1876,10 +1933,10 @@ function installLedgers(ctx, doc, getPreferences) {
 			let call = cache.get(row)
 			if (!sameLedgerPart(call?.part, part)) {
 				call = ledgerCall(part)
+				if (part.resultTruncated) call.row = row
 				cache.set(row, call)
 			}
-			// Desktop's own rows can display data URLs (blocked in message text) and have the correct session context for split tiles, unlike the title-bar portal.
-			if (call.image && (/^data:/i.test(call.image) || content.closest('[data-chat-surface]')?.dataset.sessionAnchor !== 'workspace')) return null
+			if (needsNativeImage(row, call.image)) return null
 			calls.push(call)
 		}
 		const start = blocks.values().next().value
@@ -1941,7 +1998,7 @@ function installLedgers(ctx, doc, getPreferences) {
 			for (const block of part.blocks) blocks.add(block)
 		}
 		const calls = Array.from(merged?.values() ?? parts[0].calls, (call, i) =>
-			prev?.calls[i]?.part === call.part ? prev.calls[i] : { ...call, index: i + 1 })
+			prev?.calls[i]?.part === call.part && prev.calls[i].row === call.row ? prev.calls[i] : { ...call, index: i + 1 })
 		const sameBlocks = prev && blocks.size === prev.blocks.size && [...blocks].every(b => prev.blocks.has(b))
 		if (sameBlocks && prev.tall === tall && calls.length === prev.calls.length && calls.every((c, i) => c === prev.calls[i])) return
 		item.entry = { calls, blocks: sameBlocks ? prev.blocks : blocks, tall, live: !prev && parts.some(p => p.streaming) }

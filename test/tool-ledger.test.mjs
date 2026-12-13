@@ -21,10 +21,24 @@ async function fixture(t, reducedMotion = 'no-preference') {
 		window.mountContribution('tool-ledgers', document.querySelector('header'))
 		const { createRoot, jsx } = window.pluginReact
 		const root = createRoot(document.querySelector('main'))
+		// Like Desktop, a closed drawer receives the effective part but mounts no body DOM.
+		const Drawer = () => null
+		window.requests = []
+		window.pending = {}
 		function ToolEntry({ part }) {
+			const [state, update] = window.pluginReact.useState({})
 			const glyph = part.toolName === 'terminal' && jsx('span', { 'data-slot': 'tool-glyph', children: jsx('svg', { 'aria-hidden': true }) })
 			const title = jsx('span', { 'data-slot': 'tool-title', children: part.args.command || part.toolName })
-			return jsx('div', { 'data-tool-row': '', children: window.pluginReact.jsxs('div', { children: [glyph, title, jsx('time', { dateTime: part.timestamp })] }) })
+			const header = window.pluginReact.jsxs('div', { children: [glyph, title, jsx('time', { dateTime: part.timestamp })] })
+			const id = part.resultRowId
+			if (!id) return jsx('div', { 'data-tool-row': '', children: header })
+			const onShowAll = () => {
+				window.requests.push(id)
+				update({ previewLoading: true })
+				window.pending[id] = result => update(result ? { part: { ...part, result, resultTruncated: false } } : { previewError: 'Offline' })
+			}
+			const body = jsx(Drawer, { part, isTruncatedPreview: !state.part, onShowAll: state.part ? undefined : onShowAll, ...state })
+			return window.pluginReact.jsxs('div', { 'data-tool-row': '', children: [header, jsx(Drawer, { children: body })] })
 		}
 		const entry = part => jsx(ToolEntry, { part: { type: 'tool-call', ...part } }, part.toolCallId)
 		window.drawParts = parts => root.render(parts.map(entry))
@@ -718,7 +732,95 @@ test('failed Web Extract calls remain identifiable before opening the error', as
 	assert.equal(await page.locator('.hl-output').textContent(), 'Provider disabled')
 })
 
-test('Web Extract highlights full results and both saved and live JSON previews', async t => {
+test('only an opened saved call loads; switching calls isolates late replies and reuses the native result', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([7, 8].map(id => ({
+		toolName: 'terminal', toolCallId: `call-${id}`, args: { command: `echo ${id}` }, result: 'partial', resultTruncated: true, resultRowId: id
+	}))))
+	await page.locator('[data-hl-tool=terminal]').click()
+	const rows = page.locator('.hl-toggle')
+	await rows.last().waitFor()
+	assert.deepEqual(await page.evaluate(() => window.requests), [])
+	await rows.first().click()
+	await page.waitForFunction(() => window.pending[7] != null)
+	await rows.last().click()
+	await page.waitForFunction(() => window.pending[8] != null)
+	await page.evaluate(() => { window.pending[7]({ output: 'first' }); window.pending[8](null) })
+	await page.getByRole('button', { name: /Retry/ }).click()
+	await page.waitForFunction(() => window.requests.length === 3)
+	await page.evaluate(() => window.pending[8]({ output: 'second', truncated: true }))
+	await page.getByText('Truncated by the tool').waitFor()
+	assert.equal(await page.locator('.hl-output').textContent(), 'second')
+	await rows.first().click()
+	assert.equal(await page.locator('.hl-output').textContent(), 'first')
+	await page.getByTitle('Raw input and output').click()
+	assert.deepEqual(JSON.parse(await page.locator('.hl-body').textContent()).result, { output: 'first' })
+	assert.deepEqual(await page.evaluate(() => window.requests), [7, 8, 8])
+})
+
+test('a screenshot discovered on expansion never resolves a split tile path in the workspace, even from cache', async t => {
+	const page = await fixture(t, 'reduce')
+	const result = { output: 'line\n'.repeat(500) + 'complete', screenshot_path: '/tile/screen.png' }
+	await page.evaluate(result => {
+		const main = document.querySelector('main')
+		main.dataset.chatSurface = ''
+		main.dataset.sessionAnchor = 'session-tile:elsewhere'
+		window.drawParts([{ toolName: 'browser_exec', toolCallId: 'image', args: {}, result: JSON.stringify(result).slice(0, 2048), resultTruncated: true, resultRowId: 7 }])
+	}, result)
+	await page.locator('[data-hl-tool=browser_exec]').click()
+	const call = page.locator('.hl-strip button')
+	await call.click()
+	await page.waitForFunction(() => window.pending[7] != null)
+	await page.evaluate(result => window.pending[7](result), result)
+	const output = page.locator('.hl-output')
+	assert.equal(await output.textContent(), result.output)
+	await page.getByTitle('Raw input and output').click()
+	assert.deepEqual(JSON.parse(await page.locator('.hl-body').textContent()).result, result)
+	await call.click()
+	await call.click()
+	assert.equal(await output.textContent(), result.output)
+})
+
+test('a saved browser error with empty stdout shows stderr through its final line', async t => {
+	const page = await fixture(t, 'reduce')
+	const result = { success: false, output: '', stderr: 'error\n'.repeat(400) + 'last diagnostic' }
+	await page.evaluate(result => window.drawParts([{ toolName: 'browser_exec', toolCallId: 'error', args: {}, result: JSON.stringify(result).slice(0, 2048), resultTruncated: true, resultRowId: 7 }]), result)
+	await page.locator('[data-hl-tool=browser_exec]').click()
+	await page.locator('.hl-strip button').click()
+	await page.waitForFunction(() => window.pending[7] != null)
+	await page.evaluate(result => window.pending[7](result), result)
+	assert.equal(await page.locator('.hl-output').textContent(), result.stderr)
+})
+
+test('a late result skips the closing animation but renders if the fold reopens', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => {
+		const animate = Element.prototype.animate
+		Element.prototype.animate = function (frames, options) {
+			const animation = animate.call(this, frames, options)
+			if (this.matches('.hl-fold[inert]')) animation.pause()
+			return animation
+		}
+		window.drawParts([{ toolName: 'terminal', toolCallId: 'closing', args: { command: 'list' }, result: 'partial', resultTruncated: true, resultRowId: 7 }])
+	})
+	await page.locator('[data-hl-tool=terminal]').click()
+	const toggle = page.locator('.hl-toggle')
+	await toggle.waitFor()
+	await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
+	await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'))
+	await toggle.evaluate(el => el.click())
+	await toggle.evaluate(el => el.click())
+	await page.locator('.hl-fold[inert] [role=status]').waitFor({ state: 'attached' })
+	await page.evaluate(() => window.pending[7]({ output: 'delayed output' }))
+	await page.clock.runFor(120)
+	assert.equal(await page.locator('.hl-output').count(), 0)
+	await toggle.evaluate(el => el.click())
+	await page.clock.runFor(300)
+	assert.equal(await page.locator('.hl-output').textContent(), 'delayed output')
+	assert.deepEqual(await page.evaluate(() => window.requests), [7])
+})
+
+test('Web Extract highlights full results and both unavailable and live JSON previews', async t => {
 	const page = await fixture(t, 'reduce')
 	const url = 'https://example.org/article'
 	const result = { results: [{ url, title: 'Article', content: '# Heading\n**bold**' }] }
@@ -735,7 +837,7 @@ test('Web Extract highlights full results and both saved and live JSON previews'
 	assert.equal(await output.textContent(), '```json\n' + JSON.stringify(result, null, 2) + '\n```')
 	await calls.nth(1).click()
 	assert.equal(await output.textContent(), '```json\n' + preview + '\n```')
-	assert.ok(await page.getByRole('button', { name: /Limited preview/ }).isVisible())
+	assert.ok(await page.getByText('Full output unavailable').isVisible())
 	await calls.last().click()
 	assert.equal(await output.textContent(), '```json\n' + preview + '\n```')
 	assert.ok(await page.getByText('Truncated by the tool').isVisible())

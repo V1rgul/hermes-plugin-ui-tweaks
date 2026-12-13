@@ -41,7 +41,7 @@ def append(sid, role, *, content, tool_calls=(), **fields):
 	store.messages.append(sid, NewMessage(role=role, content=content, tool_calls=tuple(tool_calls), **fields))
 
 
-suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop", "patch-retry")
+suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop", "patch-retry", "full-output")
 for suffix in suffixes:
 	sid = SessionId(f"ui-tweaks-example-{suffix}")
 	if store.sessions.get(sid) is not None:
@@ -49,6 +49,13 @@ for suffix in suffixes:
 	# A bare "local" row lacks a canonical route and cannot resume; Desktop history is natively adoptable.
 	store.sessions.create(NewSession(session_id=sid, source="desktop", cwd=str(WORKSPACE), profile_name="default"))
 	store.sessions.set_title(sid, f"UI Tweaks — {suffix} (invented)")
+	if suffix == "full-output":
+		append(sid, "user", content="Inspect the invented skill.")
+		append(sid, "assistant", content="", tool_calls=[{"id": "long-skill", "type": "function", "function": {"name": "skill_view", "arguments": json.dumps({"name": "example-skill"})}}])
+		body = "# Example skill\n\n" + "\n\n".join(f"Invented instruction {i} for this example." for i in range(120)) + "\n\nEnd of invented skill."
+		append(sid, "tool", content=json.dumps({"success": True, "content": body}), tool_name="skill_view", tool_call_id="long-skill")
+		append(sid, "assistant", content="Invented skill history. No tools were executed.")
+		continue
 	if suffix == "vision-crop":
 		# A bare Markdown destination would lose [1] to Desktop's citation cleanup.
 		image = WORKSPACE / "sample (blue)[1].png"
