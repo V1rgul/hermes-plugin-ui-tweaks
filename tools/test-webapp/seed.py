@@ -41,7 +41,14 @@ def append(sid, role, *, content, tool_calls=(), **fields):
 	store.messages.append(sid, NewMessage(role=role, content=content, tool_calls=tuple(tool_calls), **fields))
 
 
-suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop", "patch-retry", "full-output")
+def append_ledger(sid, suffix, calls):
+	append(sid, "assistant", content="", tool_calls=[{"id": f"{suffix}-{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}} for i, (name, args, _) in enumerate(calls)])
+	for i, (name, _, result) in enumerate(calls):
+		append(sid, "tool", content=json.dumps(result), tool_name=name, tool_call_id=f"{suffix}-{i}")
+	append(sid, "assistant", content=f"Invented {suffix} data. No tools were executed.")
+
+
+suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop", "patch-retry", "full-output", "failures")
 for suffix in suffixes:
 	sid = SessionId(f"ui-tweaks-example-{suffix}")
 	if store.sessions.get(sid) is not None:
@@ -95,9 +102,20 @@ for suffix in suffixes:
 			append(sid, "tool", content=json.dumps(result), tool_name="patch", tool_call_id=key)
 		append(sid, "assistant", content="Invented patch retry. No tools were executed.")
 		continue
+	if suffix == "failures":
+		append(sid, "user", content="Inspect the invented failures.")
+		append_ledger(sid, suffix, [
+			("terminal", {"command": "grep missing example.txt"}, {"exit_code": 1, "output": "", "error": None}),
+			("terminal", {"command": "first attempt"}, {"error": "Timed out"}),
+			("terminal", {"command": "retry"}, {"exit_code": 0, "output": "ok"}),
+			("hindsight_recall", {"query": "first"}, {"success": False, "error": "Unavailable"}),
+			("hindsight_reflect", {"query": "other"}, {"result": "Answer"}),
+			("hindsight_recall", {"query": "retry"}, {"result": "Answer"}),
+		])
+		continue
 	if suffix == "ledger":
 		append(sid, "user", content="Inspect the invented activity ledger.")
-		calls = [
+		append_ledger(sid, suffix, [
 			("terminal", {"command": "printf 'ledger command' " + "--sample " * 24}, {"output": "Invented console output", "exit_code": 0}),
 			("terminal", {"command": "false"}, {"exit_code": 7, "output": "Invented failure"}),
 			("hindsight_reflect", {"query": "What changed in the example?"}, {"result": "**First answer** with `code`."}),
@@ -108,11 +126,7 @@ for suffix in suffixes:
 			("patch", {"path": "source.ts"}, {"success": True, "files_modified": ["source.ts"], "diff": "--- a/source.ts\n+++ b/source.ts\n@@ -1 +1,2 @@\n-const x = 1\n+const y = 2\n+const z = 3\n"}),
 			("patch", {"patch": "invented"}, {"success": True, "files_modified": ["source.ts", "test/source.ts"], "diff": "--- a/source.ts\n+++ b/source.ts\n@@ -1,2 +1 @@\n-const y = 2\n-const z = 3\n+const sum = 5\n--- a/test/source.ts\n+++ b/test/source.ts\n@@ -0,0 +1 @@\n+assert(sum === 5)\n"}),
 			("patch", {"path": "ignored.ts"}, {"success": False, "error": "Invented rejected edit"}),
-		]
-		append(sid, "assistant", content="", tool_calls=[{"id": f"ledger-{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}} for i, (name, args, _) in enumerate(calls)])
-		for i, (name, _, result) in enumerate(calls):
-			append(sid, "tool", content=json.dumps(result), tool_name=name, tool_call_id=f"ledger-{i}")
-		append(sid, "assistant", content="Invented ledger data. No tools were executed.")
+		])
 		continue
 	if suffix == "batches":
 		# Each model reply is stored with its own time, which Desktop gives every call it requested. Text-less replies render as one run of rows, so only those times tell the batches apart; a thought before the last batch ends the run. Explicit times a second apart keep the batches distinct.

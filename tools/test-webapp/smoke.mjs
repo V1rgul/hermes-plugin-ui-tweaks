@@ -581,6 +581,16 @@ async function smoke(page, context, shot) {
 		await page.getByText('Back to activity ledger', { exact: true }).click()
 		await files.first().waitFor()
 		report.checks.push('compact ledger, cross-step counts, cumulative multi-file edits, exit codes, inline tool results, native Markdown and Shiki, raw and original views')
+		await route('/ui-tweaks-example-failures')
+		await page.getByText('Invented failures data.', { exact: false }).waitFor()
+		await openWork()
+		await tool('hindsight_recall').waitFor()
+		check(!await page.locator('.hl-panel').count() && (await ledgers.boundingBox()).height <= 20, 'Failures must fit on the collapsed Ledger line')
+		check((await ledgers.locator('[data-hl-tool]').allTextContents()).join() === '3!1,2!1,1', 'Show failed attempts on the right actions, not nonzero exits or successful retries')
+		await tool('hindsight_recall').locator('.hl-failed').click()
+		await page.locator('.hl-ordinal').nth(2).waitFor()
+		check((await page.locator('.hl-ordinal').allTextContents()).join() === '#4,#5,#6', 'The failure label still opens every action in the service')
+		report.checks.push('collapsed failure counts and unfiltered service disclosure')
 		let reads = 0
 		const countRead = request => { if (/\/ui-tweaks-example-full-output\/messages\/\d+$/.test(new URL(request.url()).pathname)) reads++ }
 		page.on('request', countRead)

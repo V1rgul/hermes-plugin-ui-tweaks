@@ -222,6 +222,61 @@ test('service marks group interleaved calls without merging operations or renumb
 	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#1', '#4', '#8'])
 })
 
+test('collapsed counters show failed attempts per action without adding a separate disclosure or filtering the group', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ toolName: 'terminal', args: { command: 'grep missing file' }, result: { exit_code: 1, error: null } },
+		{ toolName: 'terminal', args: { command: 'first attempt' }, result: { error: 'Timed out' } },
+		{ toolName: 'hindsight_recall', args: { query: 'first' }, result: { ok: false } },
+		{ toolName: 'hindsight_reflect', args: { query: 'other' }, result: { success: true } },
+		{ toolName: 'hindsight_recall', args: { query: 'retry' }, result: { ok: true } },
+		{ toolName: 'terminal', args: { command: 'second attempt' }, interrupted: true },
+		{ toolName: 'terminal', args: { command: 'retry' }, result: { exit_code: 0 } },
+		{ toolName: 'web_extract', args: {}, result: { results: [{ error: 'Offline' }, { error: 'Not found' }, { content: 'ok' }] } },
+		{ toolName: 'future_tool', args: {}, isError: true, result: 'Rejected' },
+		{ toolName: 'execute_code', args: {}, result: { status: 'error' } }
+	].map((part, i) => ({ ...part, toolCallId: String(i) }))))
+	const tools = page.locator('.hl-tools')
+	await tools.waitFor()
+	assert.deepEqual(await tools.locator('[data-hl-tool]').allTextContents(), ['4!2', '2!1', '1', '1!1', '1!1', '1!1'])
+	assert.equal(await tools.getByRole('button').count(), 5)
+	assert.equal(await page.locator('.hl-panel').count(), 0)
+	const terminal = tools.getByRole('button', { name: 'terminal · 4, 2 failed attempts' })
+	assert.ok(await terminal.locator('.hl-failed').isVisible())
+	await terminal.locator('.hl-failed').click()
+	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#1', '#2', '#6', '#7'])
+	await tools.getByRole('button', { name: /Hindsight.*Recall 2, 1 failed attempt, Reflect 1/ }).locator('.hl-failed').click()
+	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#3', '#4', '#5'])
+})
+
+test('extension error envelopes count meaningful failures, not empty fields or errors in returned data', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ errors: ['Denied'] }, { exception: 'Timeout' }, { failure: { message: 'Rejected' } },
+		{ error: ' none ' }, { error: [] }, { errors: [false, null, 'OK'] }, { error: {} },
+		{ error: 'null', stderr: 'progress' }, { output: { error: 'log record' } }
+	].map((result, i) => ({ toolName: i < 3 ? 'extension_a' : 'extension_b', toolCallId: String(i), args: {}, result }))))
+	assert.equal(await page.locator('[data-hl-tool=extension_a]').textContent(), '3!3')
+	assert.equal(await page.locator('[data-hl-tool=extension_b]').textContent(), '6')
+})
+
+test('a pending call can report a failure and receive a corrected result without changing the total or opening the Ledger', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		window.updateCall = (timestamp, fields) => window.drawParts([{ toolName: 'read_file', toolCallId: 'live', args: { path: 'example' }, timestamp, ...fields }])
+		window.updateCall('start')
+	})
+	const counter = page.locator('[data-hl-tool=read_file]')
+	assert.equal(await counter.textContent(), '1')
+	await page.evaluate(() => window.updateCall('end', { result: '{"success":false}' }))
+	await counter.locator('.hl-failed').waitFor()
+	assert.equal(await counter.textContent(), '1!1')
+	assert.equal(await counter.getAttribute('aria-expanded'), 'false')
+	await page.evaluate(() => window.updateCall('saved', { isError: true, result: { success: true, content: 'ok' } }))
+	await counter.locator('.hl-failed').waitFor({ state: 'detached' })
+	assert.equal(await counter.textContent(), '1')
+})
+
 test('an edits-only run has no duplicate counter or empty tool column', async t => {
 	const page = await fixture(t)
 	await page.evaluate(() => window.draw(0, 3))
@@ -810,11 +865,21 @@ test('a saved browser error with empty stdout shows stderr through its final lin
 	const page = await fixture(t, 'reduce')
 	const result = { success: false, output: '', stderr: 'error\n'.repeat(400) + 'last diagnostic' }
 	await page.evaluate(result => window.drawParts([{ toolName: 'browser_exec', toolCallId: 'error', args: {}, result: JSON.stringify(result).slice(0, 2048), resultTruncated: true, resultRowId: 7 }]), result)
-	await page.locator('[data-hl-tool=browser_exec]').click()
+	const counter = page.locator('[data-hl-tool=browser_exec]')
+	assert.equal(await counter.textContent(), '1')
+	await counter.click()
 	await page.locator('.hl-strip button').click()
 	await page.waitForFunction(() => window.pending[7] != null)
 	await page.evaluate(result => window.pending[7](result), result)
 	assert.equal(await page.locator('.hl-output').textContent(), result.stderr)
+	await counter.click()
+	assert.equal(await counter.textContent(), '1!1')
+	assert.equal(await counter.getAttribute('aria-expanded'), 'false')
+	await counter.click()
+	await page.locator('.hl-strip button').click()
+	assert.equal(await page.locator('.hl-output').textContent(), result.stderr)
+	assert.equal(await counter.textContent(), '1!1')
+	assert.deepEqual(await page.evaluate(() => window.requests), [7])
 })
 
 test('a late result skips the closing animation but renders if the fold reopens', async t => {

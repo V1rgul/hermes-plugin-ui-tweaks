@@ -1095,6 +1095,31 @@ function requestedEditPath(args, error) {
 	return paths.size === 1 ? paths.values().next().value : null
 }
 
+// Match Desktop's tool-result-summary error fields, not arbitrary errors inside stdout or returned data.
+function meaningfulError(value, depth = 0) {
+	if (!value || depth > 5) return false
+	if (typeof value === 'string') {
+		const text = value.trim()
+		if (/^[\[{"]/.test(text)) {
+			try { return meaningfulError(JSON.parse(text), depth + 1) } catch { /* Plain diagnostic. */ }
+		}
+		return !/^(?:0|false|none|null|nil|ok|success|n\/?a)?$/i.test(text)
+	}
+	if (Array.isArray(value)) return value.some(item => meaningfulError(item, depth + 1))
+	return typeof value !== 'object' || Object.keys(value).length > 0
+}
+
+// Count attempts, not unresolved problems. A nonzero terminal exit alone can mean “no matches”.
+function ledgerFailed(part, name, result) {
+	if (part.interrupted) return true
+	// Desktop can retain an earlier error flag when it receives the saved result.
+	if (result.success === true || result.ok === true) return false
+	if (part.isError || result.success === false || result.ok === false) return true
+	if (meaningfulError(result.error) || meaningfulError(result.errors) || meaningfulError(result.failure) || meaningfulError(result.exception)) return true
+	if (typeof result.status === 'string' && /^(error|failed|failure|fatal|exception)$/i.test(result.status.trim())) return true
+	return name === 'web_extract' && Array.isArray(result.results) && result.results.some(page => meaningfulError(page?.error))
+}
+
 export function ledgerCall(part) {
 	const inner = innerCall(part)
 	const name = toolName(part, inner)
@@ -1104,7 +1129,7 @@ export function ledgerCall(part) {
 	if (typeof result.inline_diff === 'string' && !result.diff) {
 		result.inline_diff = result.inline_diff.replace(/\x1b\[[\d;]*m/g, '').replace(/^(a\/.+|\/dev\/null) → (b\/.+|\/dev\/null)$/gm, '--- $1\n+++ $2')
 	}
-	const failed = !!(part.isError || part.interrupted || result.success === false || result.error)
+	const failed = ledgerFailed(part, name, result)
 	const image = failed ? null : ledgerImage(name, args, result)
 	const target = name === 'patch' || name === 'write_file' ? requestedEditPath(args, result.error) : null
 	return { id: part.toolCallId, name, args, result, part, failed, image, target, edits: ledgerEdits(name, args, result, failed) }
@@ -1140,7 +1165,10 @@ export function ledgerSummary(calls) {
 			if (!groups.has(key)) groups.set(key, { family, calls: [], counts: new Map() })
 			const group = groups.get(key)
 			group.calls.push(call)
-			group.counts.set(call.name, (group.counts.get(call.name) || 0) + 1)
+			if (!group.counts.has(call.name)) group.counts.set(call.name, { total: 0, failed: 0 })
+			const count = group.counts.get(call.name)
+			count.total++
+			if (call.failed) count.failed++
 		}
 		for (const edit of call.edits) {
 			const file = fileFor(edit.path)
@@ -1334,25 +1362,34 @@ function actionName(name) {
 	return action.charAt(0).toUpperCase() + action.slice(1)
 }
 
+function failureCount(failed, title) {
+	return failed > 0 && jsxs('span', { className: 'hl-times hl-failed', title, children: ['!', number(failed)] })
+}
+
+function countLabel({ total, failed }) {
+	return failed ? `${total}, ${failed} failed attempt${failed === 1 ? '' : 's'}` : String(total)
+}
+
 // One disclosure per service. The action counters are labels, not nested controls or filters.
 function ledgerCounters(groups, selected, toggle) {
 	return Array.from(groups, ([key, { family, calls, counts }]) => {
 		const expanded = key === selected
 		if (!family) {
-			const label = `${key} · ${calls.length}`
+			const count = counts.get(key)
+			const label = `${key} · ${countLabel(count)}`
 			return jsxs('button', { type: 'button', 'data-hl-tool': key, title: label, 'aria-label': label, 'aria-expanded': expanded, onClick: event => toggle(key, event.currentTarget), children: [
-				ledgerIcon(key), number(calls.length)
+				ledgerIcon(key), number(count.total), failureCount(count.failed)
 			] }, key)
 		}
 		const logo = ledgerBrands[family]
 		const label = `${familyNames[family]} · ${calls.length}`
-		const actions = Array.from(counts, ([name, count]) => `${actionName(name)} ${count}`).join(', ')
+		const actions = Array.from(counts, ([name, count]) => `${actionName(name)} ${countLabel(count)}`).join(', ')
 		return jsxs('button', { type: 'button', className: 'hl-family', 'data-hl-family': family, title: `${label} — ${actions}`, 'aria-label': `${label} — ${actions}`, 'aria-expanded': expanded, onClick: event => toggle(key, event.currentTarget), children: [
 			jsx('span', { className: 'hl-mark', 'aria-hidden': true, children: logo
 				? jsx('span', { className: 'hl-logo', style: { aspectRatio: logo.ratio, maskImage: `url("${logo.mask}")` } })
 				: ledgerPath(ledgerSymbols[family]) }),
 			jsx('span', { className: 'hl-operations', children: Array.from(counts, ([name, count]) => jsxs('span', {
-				'data-hl-tool': name, title: `${name} · ${count}`, children: [ledgerIcon(name), number(count)]
+				'data-hl-tool': name, title: `${name} · ${countLabel(count)}`, children: [ledgerIcon(name), number(count.total), failureCount(count.failed)]
 			}, name)) })
 		] }, key)
 	})
@@ -1524,10 +1561,10 @@ function headerPositions(root) {
 class LedgerHeader extends Component {
 	getSnapshotBeforeUpdate(previous) {
 		if (previous.calls === this.props.calls || !canAnimate(this.node)) return null
-		// A result-only update usually changes no counter. Only file edits can add an item without appending a call.
+		// File edits and failures can add a counter without appending a call.
 		if (previous.calls.length === this.props.calls.length && this.props.calls.every((call, i) => {
 			const old = previous.calls[i]
-			return call.name === old.name && (call.part === old.part || (!call.edits.length && !old.edits.length && call.name !== 'patch' && call.name !== 'write_file'))
+			return call.name === old.name && call.failed === old.failed && (call.part === old.part || (!call.edits.length && !old.edits.length && call.name !== 'patch' && call.name !== 'write_file'))
 		})) return null
 		return headerPositions(this.node)
 	}
@@ -1639,7 +1676,7 @@ function savedOutput(row, part) {
 	return current?.resultRowId === part.resultRowId && current.toolCallId === part.toolCallId && current.toolName === part.toolName && typeof body.isTruncatedPreview === 'boolean' ? body : null
 }
 
-function SavedCallDetails(props) {
+function SavedCallDetails({ item, ...props }) {
 	const { row, part } = props.call
 	const loading = useRef(null)
 	const [output, setOutput] = useState(null)
@@ -1647,6 +1684,7 @@ function SavedCallDetails(props) {
 	useLayoutEffect(() => {
 		function loaded(fullPart) {
 			const call = ledgerCall(fullPart)
+			item.recordOutcome(props.call, call.failed)
 			// A screenshot path may appear only after the preview cutoff. Keep the text and Raw, but don't resolve it in another session.
 			if (needsNativeImage(row, call.image)) call.image = null
 			setOutput({ call })
@@ -1674,7 +1712,7 @@ function SavedCallDetails(props) {
 		}
 		let timer = setTimeout(check, delay)
 		return () => clearTimeout(timer)
-	}, [row, part, attempt])
+	}, [item, row, part, attempt])
 	if (!output) return jsx('div', { role: 'status', ref: loading, children: 'Loading full output…' })
 	if (output.call) return jsx(CallDetails, { ...props, call: output.call })
 	return jsxs('div', { children: [
@@ -1724,7 +1762,7 @@ function LedgerPreview({ call, text, open, observer }) {
 function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
 	const [selected, select] = useState(null)
 	const choose = id => select(active => active === id ? null : id)
-	const detail = call => call && jsx(call.part.resultTruncated ? SavedCallDetails : CallDetails, { call, edit: file?.edits.get(call), showOriginal }, call.id)
+	const detail = call => call && jsx(call.part.resultTruncated ? SavedCallDetails : CallDetails, { item, call, edit: file?.edits.get(call), showOriginal }, call.id)
 	const current = calls.find(call => call.id === selected)
 	// The open disclosure belongs to the call, not necessarily the first bubble in a merged run.
 	const anchor = current?.id ?? calls[0]?.id
@@ -1858,7 +1896,7 @@ function ActivityLedger({ item }) {
 				return jsxs('button', { type: 'button', 'data-hl-file': path, title: path, 'aria-expanded': value === file, onClick: event => toggle(value === file ? selected : `file:${path}`, event.currentTarget), children: [
 					jsx('span', { children: duplicates.has(short) ? path : short }),
 					applied > 1 && jsxs('span', { className: 'hl-times', children: ['×', number(applied)] }),
-					failed > 0 && jsxs('span', { className: 'hl-times hl-failed', title: `${failed} failed edit${failed === 1 ? '' : 's'}`, children: ['!', number(failed)] }),
+					failureCount(failed, `${failed} failed edit${failed === 1 ? '' : 's'}`),
 					applied > 0 && delta(value)
 				] }, path)
 			}), Array.from(attempts, ([state, list]) => {
@@ -2001,6 +2039,21 @@ function installLedgers(ctx, doc, getPreferences) {
 		pending.add(owner)
 	}
 
+	// A saved excerpt can end before the error. Remember only the outcome on its native row, never the full payload or a session-global call ID.
+	function recordOutcome(preview, failed) {
+		const cached = cache.get(preview.row)
+		if (cached?.part !== preview.part || cached.failed === failed) return
+		// A file's disclosure is keyed by its edit status/path. Reclassifying it here would unmount the very result being read.
+		if (cached.edits.length || cached.name === 'patch' || cached.name === 'write_file') return
+		const index = this.entry.calls.findIndex(call => call.row === preview.row && call.part === preview.part)
+		if (index < 0) return
+		cached.failed = failed
+		const calls = this.entry.calls.slice()
+		calls[index] = { ...calls[index], failed }
+		this.entry = { ...this.entry, calls }
+		this.update?.(this.entry)
+	}
+
 	function render(parts, used, merged) {
 		const { tallerToolDetails: tall } = getPreferences()
 		const { content, start } = parts[0]
@@ -2018,7 +2071,7 @@ function installLedgers(ctx, doc, getPreferences) {
 		if (!item) {
 			const target = doc.createElement('div')
 			target.dataset.hermesLedger = ''
-			item = { target }
+			item = { target, recordOutcome }
 			item.portal = {
 				$$typeof: Symbol.for('react.portal'), key: String(++serial), containerInfo: target, implementation: null,
 				children: jsx(LedgerBoundary, { children: jsx(ActivityLedger, { item }) })
@@ -2170,6 +2223,7 @@ ${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: n
 /* The separator lives in the gap: clipping the parent also removes it when the whole file group wraps. */
 .hl-tools + .hl-files::before { content: ''; position: absolute; inset-inline-start: -20px; inset-block-start: 0.25em; height: 1em; border-inline-start: 1px solid currentColor; opacity: .6 }
 .hl-files button[data-hl-file] { column-gap: 4px }
+.hl-tools .hl-failed { display: inline-flex; white-space: nowrap }
 .hl-failed { color: var(--ui-orange, #ef993f) }
 .hl-patch-header { color: var(--ui-accent, var(--ui-text-primary)) }
 .hl-delta, .hl-number, .hl-files button > span:not(:first-child) { flex: none; white-space: nowrap }
