@@ -1372,6 +1372,13 @@ function countLabel({ total, failed }) {
 	return failed ? `${total}, ${failed} failed attempt${failed === 1 ? '' : 's'}` : String(total)
 }
 
+function familyMark(family) {
+	const logo = ledgerBrands[family]
+	return jsx('span', { className: 'hl-mark', 'aria-hidden': true, children: logo
+		? jsx('span', { className: 'hl-logo', style: { aspectRatio: logo.ratio, maskImage: `url("${logo.mask}")` } })
+		: ledgerPath(ledgerSymbols[family]) })
+}
+
 // One disclosure per service. The action counters are labels, not nested controls or filters.
 function ledgerCounters(groups, selected, toggle) {
 	return Array.from(groups, ([key, { family, calls, counts }]) => {
@@ -1383,13 +1390,10 @@ function ledgerCounters(groups, selected, toggle) {
 				ledgerIcon(key), number(count.total), failureCount(count.failed)
 			] }, key)
 		}
-		const logo = ledgerBrands[family]
 		const label = `${familyNames[family]} · ${calls.length}`
 		const actions = Array.from(counts, ([name, count]) => `${actionName(name)} ${countLabel(count)}`).join(', ')
 		return jsxs('button', { type: 'button', className: 'hl-family', 'data-hl-family': family, title: `${label} — ${actions}`, 'aria-label': `${label} — ${actions}`, 'aria-expanded': expanded, onClick: event => toggle(key, event.currentTarget), children: [
-			jsx('span', { className: 'hl-mark', 'aria-hidden': true, children: logo
-				? jsx('span', { className: 'hl-logo', style: { aspectRatio: logo.ratio, maskImage: `url("${logo.mask}")` } })
-				: ledgerPath(ledgerSymbols[family]) }),
+			familyMark(family),
 			jsx('span', { className: 'hl-operations', children: Array.from(counts, ([name, count]) => jsxs('span', {
 				'data-hl-tool': name, title: `${name} · ${countLabel(count)}`, children: [ledgerIcon(name), number(count.total), failureCount(count.failed)]
 			}, name)) })
@@ -2238,8 +2242,11 @@ class LiveStrip extends Component {
 				jsx(LiveTimer, { since }, since),
 				jsx('div', { className: 'hl-live-items', children: pending.map((call, index) => {
 					const label = liveLabel(call)
-					const title = `#${call.index} ${actionName(call.name)} · ${label}`
-					const props = { className: 'hl-live-call', 'data-hl-live': call.id, title, style: { animationDelay: `${Math.min(index + 1, 5) * 34}ms` }, children: [ledgerIcon(call.name), jsx('code', { children: label })] }
+					const family = toolFamily(call.name)
+					const title = `#${call.index} ${family ? familyNames[family] + ' · ' : ''}${actionName(call.name)} · ${label}`
+					const props = { className: 'hl-live-call', 'data-hl-live': call.id, title, style: { animationDelay: `${Math.min(index + 1, 5) * 34}ms` }, children: [
+						family && familyMark(family), ledgerIcon(call.name), jsx('code', { children: label })
+					] }
 					if (call.name === 'browser_vault') return jsxs('span', props, call.id)
 					return jsxs('button', { ...props, type: 'button', 'aria-label': title, 'aria-expanded': call.id === selected, onClick: () => choose(call.id) }, call.id)
 				}) }, 'calls')
@@ -2671,9 +2678,10 @@ ${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: n
 .hl-main { align-items: flex-start; flex-wrap: wrap; column-gap: 40px; overflow: clip }
 .hl-tools, .hl-files { flex: 0 0 max-content; min-width: 0; max-width: 100%; flex-wrap: wrap }
 /* Each direct child is one group, including a standalone tool. Only the file list has a divider. */
-.hl-tools { --hl-icon: max(14px, 1.15em); --hl-within: 4px; column-gap: 20px }
+.hl-tools, .hl-live-call { --hl-icon: max(14px, 1.15em) }
+.hl-tools { --hl-within: 4px; column-gap: 20px }
 [data-hermes-ledger] .hl-tools > button { padding-inline: 0; flex: none }
-.hl-tools svg { width: var(--hl-icon); height: var(--hl-icon); flex: none }
+.hl-tools svg, .hl-live-call svg { width: var(--hl-icon); height: var(--hl-icon); flex: none }
 .hl-tools button.hl-family { align-items: flex-start; gap: var(--hl-within) }
 .hl-mark { display: flex; align-items: center; height: var(--hl-line); flex: none }
 .hl-logo { height: var(--hl-icon); background-color: currentColor; mask-size: contain; mask-position: center; mask-repeat: no-repeat }
@@ -2712,7 +2720,7 @@ ${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: n
 .hl-wait { color: var(--hl-active); font-weight: 500 }
 .hl-spinner { flex: none; width: 12px; height: 12px; border: 2px solid color-mix(in srgb, currentColor 26%, transparent); border-top-color: currentColor; border-radius: 50%; box-sizing: border-box }
 [data-hermes-ledger] .hl-live-call { padding: 0 !important; color: var(--ui-text-primary, var(--hl-ink)) }
-.hl-live-call svg { width: max(14px, 1.15em); height: max(14px, 1.15em); flex: none; color: var(--hl-ink) }
+.hl-live-call .hl-mark, .hl-live-call svg { color: var(--hl-ink) }
 .hl-live-call code { font: inherit; font-family: var(--font-mono, monospace); overflow: hidden; text-overflow: ellipsis }
 .hl-depart { position: absolute; overflow: clip; height: var(--hl-live-line); pointer-events: none }
 @keyframes hl-spin { to { transform: rotate(360deg) } }

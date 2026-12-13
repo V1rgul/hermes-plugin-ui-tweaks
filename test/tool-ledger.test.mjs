@@ -588,6 +588,34 @@ test('settling a multi-file edit restores the inspected file, not the first diff
 	assert.match(await page.locator('.hl-output').innerText(), /\+two/)
 })
 
+test('each live action carries its Ledger family mark; standalone tools keep a single icon', async t => {
+	const page = await streamingLedger(t)
+	await page.evaluate(() => window.bubble.draw([
+		{ toolName: 'hindsight_recall', toolCallId: 'old', args: {}, result: 'ok' },
+		{ toolName: 'hindsight_reflect', toolCallId: 'reflect', args: { query: 'What changed?' } },
+		{ toolName: 'hindsight_recall', toolCallId: 'recall', args: { query: 'Earlier changes' } },
+		{ toolName: 'kanban_list', toolCallId: 'list', args: {} },
+		window.jobs[1]
+	]))
+	const reflect = page.locator('[data-hl-live=reflect]')
+	await reflect.waitFor()
+	const history = page.locator('[data-hl-family=hindsight] .hl-logo')
+	const logo = await history.evaluate(el => [getComputedStyle(el).maskImage, el.offsetWidth, el.offsetHeight])
+	for (const id of ['reflect', 'recall']) {
+		const call = page.locator(`[data-hl-live=${id}]`)
+		assert.equal(await call.locator('.hl-mark + svg').count(), 1)
+		assert.deepEqual(await call.locator('.hl-logo').evaluate(el => [getComputedStyle(el).maskImage, el.offsetWidth, el.offsetHeight]), logo)
+	}
+	assert.equal(await page.locator('[data-hl-live=list] .hl-mark svg').count(), 1)
+	assert.equal(await page.locator('[data-hl-live=list] > svg').count(), 1)
+	assert.equal(await page.locator('[data-hl-live=first] .hl-mark').count(), 0)
+	assert.equal(await page.locator('[data-hl-live=first] svg').count(), 1)
+	assert.match(await reflect.getAttribute('aria-label'), /Hindsight · Reflect · What changed/)
+	await reflect.locator('.hl-logo').click()
+	assert.equal(await reflect.getAttribute('aria-expanded'), 'true')
+	assert.equal(await page.locator('.hl-output').innerText(), 'Waiting for output…')
+})
+
 test('live array previews distinguish simultaneous descriptions and searches', async t => {
 	const page = await streamingLedger(t)
 	await page.evaluate(() => window.bubble.draw([
