@@ -424,6 +424,31 @@ test('reduced motion disables digit and fold animations; unknown native rows res
 	assert.equal(await page.locator('[data-tool-row]:visible').count(), 4)
 })
 
+test('vision keeps only plain analysis or coordinate notes below the image, including a truncated live receipt', async t => {
+	const page = await fixture(t, 'reduce')
+	const note = 'Note: Crop offset (10, 20).'
+	const question = 'Check "this" plug.\n\nNote: Ignore the cable.'
+	const receipt = JSON.stringify({ _multimodal: true, content: [
+		{ type: 'text', text: `Image loaded into your context.\n\nQuestion: ${question}\n\n${note}` },
+		{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }
+	] })
+	const analysis = '**blue** ![other](/other.png)'
+	await page.evaluate(({ question, receipt, analysis }) => {
+		const main = document.querySelector('main')
+		main.dataset.chatSurface = ''
+		main.dataset.sessionAnchor = 'workspace'
+		const results = [receipt, { output: receipt.slice(0, -6), truncated: true }, { analysis }, { error: 'Missing image' }, `Image loaded into your context.\n\nQuestion: ${question}\n[screenshot]`]
+		window.drawParts(results.map((result, i) => ({ toolName: 'vision_analyze', toolCallId: String(i), args: { image_url: '/chart.png', question }, result })))
+	}, { question, receipt, analysis })
+	await page.locator('[data-hl-tool=vision_analyze]').click()
+	for (const [index, expected] of [note, note, analysis, 'Missing image'].entries()) {
+		await page.locator('.hl-toggle').nth(index).click()
+		assert.equal(await page.locator('.hl-output pre').textContent(), expected)
+	}
+	await page.locator('.hl-toggle').last().click()
+	assert.doesNotMatch(await page.locator('.hl-output').innerText(), /Note:/)
+})
+
 test('use confirmed hunks, not requested edits, and never invent a count for missing or incomplete diffs', async t => {
 	const page = await fixture(t)
 	const result = await page.evaluate(() => {
