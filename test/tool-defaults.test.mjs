@@ -287,13 +287,13 @@ test('applies defaults when previously inert activity becomes interactive', asyn
 	} finally { await page.close() }
 })
 
-const expandLabel = 'Tree: expand by default'
-const foldLabel = 'File edits: fold diffs by default'
+const expandLabel = 'Expand trees by default'
+const foldLabel = 'Fold file diffs by default'
 const preferenceStorageKey = 'hermes.plugin.hermes-wide-previews.preferences'
 async function showSettings(page) {
 	await page.evaluate(() => window.mountPluginSettings())
-	const tree = page.getByRole('group', { name: 'Tool call layout' }).getByRole('button', { name: 'Tree' })
-	if (await tree.getAttribute('aria-pressed') !== 'true') await tree.click()
+	const tree = page.getByRole('group', { name: 'Tool call layout' }).getByRole('radio', { name: 'Tree' })
+	if (!await tree.isChecked()) await tree.click()
 	await page.getByRole('switch', { name: expandLabel }).waitFor()
 }
 async function expectChecked(page, label, checked) {
@@ -333,7 +333,7 @@ test('settings groups sit in boxes: a bordered one in classic, Desktop\'s own ca
 		}))
 		await showSettings(page)
 		assert.deepEqual(await boxes(), [{ box: 'classic', rows: 4, wrapper: '' }, { box: 'classic', rows: 3, wrapper: '' }, { box: 'classic', rows: 3, wrapper: '' }])
-		// The timestamps row continues the layout selector above it: no divider between them.
+		// Timestamp help belongs inside the Tree choice, without an extra row divider.
 		assert.equal(await page.locator('[data-hermes-timestamps-row]').evaluate(row => getComputedStyle(row).borderTopWidth), '0px')
 		assert.equal(await page.locator('[data-hermes-settings-card] > :nth-child(2)').first().evaluate(row => getComputedStyle(row).borderTopWidth), '1px')
 		await page.evaluate(() => { window.pluginPortalShell = true })
@@ -430,9 +430,9 @@ test('a saved opt-out stays off and the next change replaces legacy switches wit
 		await activate(page)
 		await page.evaluate(() => window.mountPluginSettings())
 		const layout = page.getByRole('group', { name: 'Tool call layout' })
-		assert.equal(await layout.getByRole('button', { name: 'Off' }).getAttribute('aria-pressed'), 'true')
+		assert.equal(await layout.getByRole('radio', { name: 'Off' }).isChecked(), true)
 		await expectExpanded(groupToggle(page), false)
-		await layout.getByRole('button', { name: 'Tree' }).click()
+		await layout.getByRole('radio', { name: 'Tree' }).click()
 		await expectExpanded(groupToggle(page), true)
 		const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), preferenceStorageKey)
 		assert.equal(saved.toolLayout, 'tree')

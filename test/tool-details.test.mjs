@@ -58,7 +58,7 @@ test('triples tool detail caps, keeps short results and other scrollers, and res
 	} finally { await page.close() }
 })
 
-const label = 'Output and diffs: taller boxes'
+const label = 'Taller output and diff boxes'
 const switchChecked = page => page.getByRole('switch', { name: label, exact: true }).getAttribute('aria-checked')
 
 test('one switch restores and reapplies both output and diff heights live, and persists off', async () => {

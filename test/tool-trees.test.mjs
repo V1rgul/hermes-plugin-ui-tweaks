@@ -402,11 +402,11 @@ test('switching trees off restores the native rows, switching on brings them bac
 		await activatePlugin(page, source)
 		await page.evaluate(() => window.mountPluginSettings())
 		const choices = page.getByRole('group', { name: 'Tool call layout' })
-		await choices.getByRole('button', { name: 'Off' }).click()
+		await choices.getByRole('radio', { name: 'Off' }).click()
 		assert.deepEqual(await marks(page), { a1: '-', a2: '-', s1: '-', c1: '-', card: '-', d1: '-', d2: '-' })
 		const off = await page.evaluate(() => ({ heads: document.querySelectorAll('[data-hermes-tree-head]').length, indent: document.querySelector('#a1 > div').getBoundingClientRect().left - document.querySelector('#a1').getBoundingClientRect().left, rail: getComputedStyle(document.querySelector('#a1'), '::before').content }))
 		assert.deepEqual(off, { heads: 0, indent: 0, rail: 'none' })
-		await choices.getByRole('button', { name: 'Tree' }).click()
+		await choices.getByRole('radio', { name: 'Tree' }).click()
 		assert.equal((await marks(page)).a1, 'first')
 		await page.evaluate(() => window.disposePlugin())
 		assert.deepEqual(await page.evaluate(() => ({ heads: document.querySelectorAll('[data-hermes-tree-head]').length, marked: document.querySelectorAll('[data-hermes-tree]').length, style: document.querySelectorAll('style[data-hermes-tree-toggle]').length })), { heads: 0, marked: 0, style: 0 })
@@ -442,6 +442,106 @@ async function openSettings(page, expected) {
 	await page.evaluate(() => window.mountPluginSettings())
 	await page.waitForFunction(expected => document.querySelector('[data-hermes-timestamps-status]')?.dataset.hermesTimestampsStatus === expected, expected)
 }
+
+test('layout changes keep a single saved choice per setting and only disclose Tree help while applicable', async () => {
+	const page = await fixture({ times: false, treeToggle: false })
+	try {
+		await page.emulateMedia({ reducedMotion: 'reduce' })
+		await timestampsHost(page)
+		await activatePlugin(page, source)
+		await page.evaluate(() => window.mountPluginSettings())
+		const settings = page.getByRole('region', { name: 'Tool calls' })
+		const layout = settings.getByRole('group', { name: 'Tool call layout' })
+		const empty = settings.locator('[data-hermes-empty-switch]')
+		const status = settings.locator('[data-hermes-timestamps-status]')
+		const fold = settings.getByRole('switch', { name: 'Fold file diffs by default' })
+		const expand = layout.getByRole('switch', { name: 'Expand trees by default' })
+		const taller = settings.getByRole('switch', { name: 'Taller output and diff boxes' })
+		await layout.getByRole('radio', { name: 'Off', checked: true }).waitFor()
+		assert.equal(await empty.count(), 1)
+		assert.equal(await fold.isChecked(), false)
+		assert.equal(await status.count(), 0)
+		await layout.getByRole('radio', { name: 'Off' }).press('ArrowUp')
+		await page.getByRole('button', { name: 'Copy command' }).waitFor()
+		assert.equal(await empty.count(), 0)
+		await expand.click()
+		await fold.click()
+		await layout.getByRole('radio', { name: 'Ledger' }).check()
+		assert.equal(await status.count(), 0)
+		assert.equal(await page.locator('[data-hermes-timestamps-command]').count(), 0)
+		assert.equal(await settings.getByRole('switch').count(), 1)
+		assert.deepEqual(await empty.allTextContents(), ['', ''])
+		assert.equal(await settings.getByText('Not used', { exact: true }).count(), 1)
+		await taller.click()
+		await page.evaluate(() => window.mountPluginSettings())
+		await layout.getByRole('radio', { name: 'Tree' }).check()
+		assert.equal(await expand.isChecked(), false)
+		assert.equal(await fold.isChecked(), true)
+		assert.equal(await taller.isChecked(), false)
+		assert.equal(await settings.getByText('Built in', { exact: true }).count(), 1)
+	} finally { await page.close() }
+})
+
+test('reversing a timestamp reveal starts from the visible height and releases the closing actions', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page)
+		await activatePlugin(page, source)
+		await openSettings(page, 'off')
+		const box = page.locator('[data-hermes-timestamps-row]')
+		const heights = await box.evaluate(async el => {
+			// The second config read is in flight for the entire reversal.
+			window.pluginHost.request = () => new Promise(resolve => { window.finishRead = resolve })
+			const height = () => el.getBoundingClientRect().height
+			const select = value => document.querySelector(`[data-hermes-layouts] input[value="${value}"]`).click()
+			for (const animation of el.getAnimations()) animation.finish()
+			const full = height()
+			select('ledger')
+			const closing = el.getAnimations().find(a => a.playState === 'running')
+			closing.pause()
+			closing.currentTime = closing.effect.getTiming().duration / 3
+			const halfway = height()
+			const inert = el.inert
+			select('tree')
+			const reversed = height()
+			await new Promise(resolve => requestAnimationFrame(resolve))
+			const opening = el.getAnimations()[0]
+			if (opening) {
+				opening.pause()
+				opening.currentTime = opening.effect.getTiming().duration / 2
+			}
+			const next = height()
+			window.finishRead({ config: { display: { timestamps: false } } })
+			return { full, halfway, reversed, inert, next }
+		})
+		assert.ok(heights.inert && heights.halfway > 0 && heights.halfway < heights.full)
+		assert.ok(Math.abs(heights.halfway - heights.reversed) < 1)
+		assert.ok(heights.next > heights.reversed, `Reopening must grow while refreshing: ${JSON.stringify(heights)}`)
+		await page.getByRole('radio', { name: 'Off' }).check()
+		await box.waitFor({ state: 'detached', timeout: 3000 })
+		assert.equal(await page.evaluate(() => window.pluginExports.drawnTimestamps.listeners.size), 0)
+	} finally { await page.close() }
+})
+
+test('a clipboard completion from a previous Tree selection cannot mark the current command copied', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page)
+		await activatePlugin(page, source)
+		await openSettings(page, 'off')
+		await page.evaluate(() => { navigator.clipboard.writeText = () => new Promise(resolve => { window.completeCopy = resolve }) })
+		const copy = page.getByRole('button', { name: 'Copy command' })
+		await copy.click()
+		await page.getByRole('radio', { name: 'Ledger' }).check()
+		await page.getByRole('radio', { name: 'Tree' }).check()
+		await copy.waitFor()
+		await page.evaluate(async () => {
+			window.completeCopy()
+			await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+		})
+		assert.equal(await copy.count(), 1)
+	} finally { await page.close() }
+})
 
 test('with timestamps off the row is orange, shows the profile’s config command in a selectable field that only its button copies, and prepares a prompt asking the agent to run it in the last chat', async () => {
 	const page = await fixture({ times: false })

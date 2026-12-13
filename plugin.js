@@ -10,12 +10,12 @@ const defaultPreferences = { expandWorkedFor: true, expandToolCalls: true, toolL
 
 // Mirror the expanded tree's first row and branches, and the ledger's single row of equal items.
 const toolLayouts = [
-	{ id: 'off', label: 'Off' },
-	{ id: 'tree', label: 'Tree', icon: ({ className }) => ledgerPath('M1 1h8v8H1zM5 9v12h5M5 13h5M15 5h6M15 13h6M15 21h6', className) },
-	{ id: 'ledger', label: 'Ledger', icon: ({ className }) => jsx('svg', {
-		className, 'aria-hidden': true, viewBox: '0 0 24 24', fill: 'currentColor', shapeRendering: 'crispEdges',
+	{ id: 'ledger', label: 'Ledger', description: 'Show calls and file edits on one compact line with custom icons.', icon: jsx('svg', {
+		'aria-hidden': true, viewBox: '0 0 24 24', fill: 'currentColor', shapeRendering: 'crispEdges',
 		children: jsx('path', { d: 'M1 9h6v6H1zM9 9h6v6H9zM17 9h6v6h-6z' })
-	}) }
+	}) },
+	{ id: 'tree', label: 'Tree', description: 'Group calls into collapsible trees with custom icons.', icon: ledgerPath('M1 1h8v8H1zM5 9v12h5M5 13h5M15 5h6M15 13h6M15 21h6') },
+	{ id: 'off', label: 'Off', description: 'Keep Desktop’s original rows and icons.' }
 ]
 
 function readPreferences(storage) {
@@ -41,11 +41,11 @@ function shellIcon(name, codicon, props = {}) {
 // Desktop draws its grouped-row cards only in the redesign (`SettingsGroup`/`PageCard`, not in the SDK): there the plugin uses their classes, which also shrink the control column to the switch. Classic gets the same icon heading as Desktop's own `SectionHeading` and a bordered card whose rows get the same columns.
 const usePortalShell = () => typeof sdk.usePortalShell === 'function' ? sdk.usePortalShell() : false
 
-function SettingsGroup({ title, icon, portal, children }) {
+function SettingsGroup({ title, icon, portal, toolSettings, children }) {
 	const heading = [shellIcon(...icon, { className: 'size-4 shrink-0 text-muted-foreground' }), jsx('span', { children: title })]
 	if (portal) {
 		return jsxs('section', {
-			'aria-label': title,
+			'aria-label': title, 'data-hermes-tool-settings': toolSettings,
 			className: 'portal-section global-settings-section',
 			'data-slot': 'portal-section',
 			children: [
@@ -55,7 +55,7 @@ function SettingsGroup({ title, icon, portal, children }) {
 		})
 	}
 	return jsxs('section', {
-		'aria-label': title,
+		'aria-label': title, 'data-hermes-tool-settings': toolSettings,
 		className: 'mb-6',
 		children: [
 			jsxs('h3', { className: 'mb-2.5 flex items-center gap-2 pt-2 text-[length:var(--conversation-text-font-size)] font-medium', children: heading }),
@@ -64,14 +64,26 @@ function SettingsGroup({ title, icon, portal, children }) {
 	})
 }
 
-// Classic card rows are divided in the card's own border colour, and the control column fits the switch, as in the redesign's card. The timestamps row continues the switch above it, so no divider separates them.
+// Classic card rows are divided in the card's own border colour, and the control column fits the switch, as in the redesign's card.
 const settingsCardCss = `
 [data-hermes-settings-card] > * + * { border-top: 1px solid; border-top-color: inherit }
 @container (min-width: 32rem) {
 	[data-hermes-settings-card] [data-slot="settings-row"]:not([data-wide]) > div { grid-template-columns: minmax(0, 1fr) auto; align-items: center }
 	[data-hermes-settings-card] [data-slot="settings-row"]:not([data-wide]) > div > div:last-child:not(:first-child) { justify-self: end }
 }
-:is([data-hermes-settings-card], .global-settings-card) > [data-hermes-timestamps-row] { border-top: 0 }
+[data-hermes-layouts] { padding-block: .75rem; min-width: 0; font-size: var(--conversation-text-font-size) }
+[data-hermes-layouts] label { display: flex; align-items: flex-start; gap: .625rem; padding: .5rem .375rem; margin-inline: -.375rem; border-radius: .375rem; cursor: pointer }
+[data-hermes-layouts] label:hover { background: var(--ui-control-hover-background) }
+[data-hermes-layouts] input[type=radio] { flex: none; width: 1rem; height: 1rem; margin: .125rem 0 0; accent-color: var(--ui-accent) }
+[data-hermes-layouts] label > span > span { display: flex; align-items: center; gap: .375rem; font-weight: 500 }
+[data-hermes-layouts] label svg { width: 1rem; height: 1rem; color: var(--ui-text-secondary) }
+[data-hermes-layouts] small { display: block; color: var(--ui-text-tertiary); font-size: var(--conversation-caption-font-size) }
+[data-hermes-tree-options] { margin-inline-start: 1.625rem; padding-inline-start: .875rem; border-inline-start: 1px solid var(--ui-stroke-secondary) }
+[data-hermes-tree-options] [data-slot=settings-row] > div { padding-block: .25rem }
+[data-hermes-empty-switch] { display: block; width: 2.25rem; height: 1.25rem; border-radius: 1rem; background: var(--ui-text-tertiary); opacity: .48 }
+[data-hermes-unavailable] { opacity: .7 }
+[data-hermes-tool-settings] [data-slot=settings-row]:not([data-wide]) > div { grid-template-columns: minmax(0, 1fr) auto; align-items: center }
+[data-hermes-tool-settings] [data-slot=settings-row]:not([data-wide]) > div > div:last-child { justify-self: end }
 `
 
 // Splitting a turn into batches reads each call's start time, which Hermes draws only while timestamps are on. Desktop has no settings row for them: `display.timestamps` in config.yaml keeps them on, and the `/timestamps` command switches them for the window it is typed in until that window reloads or closes. The plugin leaves the choice to the user: it says which applies and offers the config command, to copy or as a prompt the user sends to the agent.
@@ -135,31 +147,74 @@ async function preparePrompt(prompt) {
 	throw new Error('the chat did not open; copy the command instead')
 }
 
-function TimestampsStatus() {
+// A late config reply can add a line while opening; retarget from the current frame instead of restarting from zero or jumping to the new height.
+function useTimestampReveal(active, state, failure) {
+	const box = useRef(null)
+	const height = useRef(0)
+	const motion = useRef(null)
+	const [retained, retain] = useState(false)
+	useLayoutEffect(() => {
+		const el = box.current
+		if (!el) return
+		if (active) retain(true)
+		const finish = () => { if (!active) retain(false) }
+		const previous = motion.current
+		const from = previous || !active ? el.getBoundingClientRect().height : height.current
+		const opacity = previous ? getComputedStyle(el).opacity : from ? 1 : 0
+		previous?.cancel()
+		motion.current = null
+		const to = active ? el.firstElementChild.getBoundingClientRect().height : 0
+		height.current = to
+		if (from === to || !canAnimate(el)) { finish(); return }
+		const animation = el.animate([{ height: `${from}px`, opacity }, { height: `${to}px`, opacity: active ? 1 : 0 }], { duration: 210, easing: 'ease-in-out', fill: 'both' })
+		motion.current = animation
+		animation.onfinish = () => {
+			if (motion.current !== animation) return
+			motion.current = null
+			if (active) animation.cancel()
+			finish()
+		}
+	}, [active, state, failure])
+	useLayoutEffect(() => () => { motion.current?.cancel(); motion.current = null }, [])
+	return active || retained ? box : null
+}
+
+function TimestampsStatus({ active }) {
 	const [config, setConfig] = useState(typeof host.request === 'function' ? 'checking' : 'unknown')
 	const [drawn, setDrawn] = useState(drawnTimestamps.value)
 	const [failure, setFailure] = useState('')
 	const [copied, setCopied] = useState(false)
-	const mounted = useRef(true)
+	// Late clipboard, draft and config completions belong only to the selection that started them.
+	const selection = useRef(0)
 	useEffect(() => {
-		mounted.current = true
-		const listener = value => { if (mounted.current) setDrawn(value) }
+		if (!active) return
+		const current = selection.current
+		setDrawn(drawnTimestamps.value)
+		setCopied(false)
+		setFailure('')
+		const listener = value => setDrawn(value)
 		drawnTimestamps.listeners.add(listener)
 		if (typeof host.request === 'function') {
 			host.request('config.get', { key: 'full' })
-				.then(result => { if (mounted.current) setConfig(timestampsOn(result?.config?.display?.timestamps) ? 'on' : 'off') })
-				.catch(() => { if (mounted.current) setConfig('unknown') })
+				.then(result => { if (selection.current === current) setConfig(timestampsOn(result?.config?.display?.timestamps) ? 'on' : 'off') })
+				.catch(() => { if (selection.current === current) setConfig('unknown') })
 		}
 		return () => {
-			mounted.current = false
+			selection.current++
 			drawnTimestamps.listeners.delete(listener)
 		}
-	}, [])
+	}, [active])
 	// The window's own choice outranks config.yaml until it reloads, as in Desktop.
 	const state = config === 'checking' ? 'checking'
 		: drawn === true ? (config === 'on' ? 'on' : 'window')
 		: drawn === false ? 'off'
 		: config === 'on' ? 'on' : config
+	const box = useTimestampReveal(active, state, failure)
+	// Only clear a resolved status after closing fully: a reversal refreshes it in place.
+	useEffect(() => {
+		if (!box && typeof host.request === 'function') setConfig('checking')
+	}, [box])
+	if (!box) return null
 	const command = configCommand()
 	// Orange, not red: without timestamps trees still work, only coarser.
 	const warning = 'var(--color-ds-warning, var(--ui-status-warning, #b45309))'
@@ -173,16 +228,18 @@ function TimestampsStatus() {
 	const Button = sdk.Button || 'button'
 	const look = sdk.Button ? { size: 'sm', variant: 'outline' } : {}
 	const prompt = async () => {
+		const current = selection.current
 		setFailure('')
-		try { await preparePrompt(agentPrompt(command)) } catch (error) { if (mounted.current) setFailure(String(error?.message || error)) }
+		try { await preparePrompt(agentPrompt(command)) } catch (error) { if (selection.current === current) setFailure(String(error?.message || error)) }
 	}
 	const copy = async () => {
+		const current = selection.current
 		setFailure('')
 		try {
 			await (sdk.writeClipboardText ? sdk.writeClipboardText(command) : navigator.clipboard.writeText(command))
-			if (mounted.current) setCopied(true)
+			if (selection.current === current) setCopied(true)
 		} catch {
-			if (mounted.current) setFailure('copy failed; select the command instead')
+			if (selection.current === current) setFailure('copy failed; select the command instead')
 		}
 	}
 	const persistent = state !== 'on' && state !== 'checking'
@@ -193,10 +250,9 @@ function TimestampsStatus() {
 	const field = sdk.Input
 		? jsx(sdk.Input, { ...fieldProps, size: 'xs', suffix: copyButton })
 		: jsxs('span', { style: { display: 'inline-flex', alignItems: 'center', width: '100%' }, children: [jsx('input', { ...fieldProps, style: { ...fieldProps.style, flex: 1, minWidth: 0 } }), copyButton] })
-	// The row explains the switch above it, so it sits under it like a continuation of that row.
 	return jsx('div', {
-		'data-hermes-timestamps-row': '',
-		style: { marginTop: '-0.75rem' },
+		'data-hermes-timestamps-row': '', ref: box, inert: !active,
+		style: { overflow: 'clip' },
 		children: jsx(ListRow, {
 			wide: true,
 			title: jsx('span', { 'data-hermes-timestamps-status': state, style: { color: status[0] }, children: status[1] }),
@@ -211,6 +267,58 @@ function TimestampsStatus() {
 				] })
 				: null
 		})
+	})
+}
+
+// A saved preference is not an effective on/off state in a layout that never uses it.
+function LayoutToggle({ unavailable, label, description, checked, onChange }) {
+	if (!unavailable) return jsx(ToggleRow, { label, description, checked, onChange })
+	return jsx('div', { 'data-hermes-unavailable': '', children: jsx(ListRow, {
+		title: label, description,
+		action: jsx('span', { 'data-hermes-empty-switch': '', role: 'img', 'aria-label': unavailable, title: unavailable })
+	}) })
+}
+
+function ToolCallSettings({ preferences, change, portal }) {
+	const { toolLayout, tallerToolDetails, expandToolCalls, foldFileEdits } = preferences
+	const ledger = toolLayout === 'ledger'
+	return jsxs(SettingsGroup, {
+		title: 'Tool calls',
+		portal,
+		toolSettings: true,
+		icon: ['Wrench', 'tools'],
+		children: [
+			jsx(ToggleRow, {
+				label: 'Taller output and diff boxes', description: 'Show more lines before scrolling.',
+				checked: tallerToolDetails, onChange: change('tallerToolDetails')
+			}),
+			jsxs('div', { 'data-hermes-layouts': '', role: 'group', 'aria-label': 'Tool call layout', children: [
+				jsx('div', { className: 'font-medium', children: 'Layout and icons' }),
+				...toolLayouts.map(({ id, label, description, icon }) => jsxs('div', { children: [
+					jsxs('label', { children: [
+						jsx('input', { type: 'radio', name: `${ID}-layout`, value: id, 'aria-label': label, checked: toolLayout === id, onChange: () => change('toolLayout')(id) }),
+						jsxs('span', { children: [jsxs('span', { children: [icon, label] }), jsx('small', { children: description })] })
+					] }),
+					id === 'tree' && jsxs('div', { 'data-hermes-tree-options': '', children: [
+						jsx(TimestampsStatus, { active: toolLayout === 'tree' }),
+						jsx(LayoutToggle, {
+							label: 'Expand trees by default', description: 'Leave individual calls closed.',
+							unavailable: toolLayout !== 'tree' && 'Available in Tree only',
+							checked: expandToolCalls, onChange: change('expandToolCalls')
+						})
+					] })
+				] }, id))
+			] }),
+			jsx(LayoutToggle, {
+				label: 'Fold file diffs by default', description: 'Keep diffs closed until you open them.',
+				unavailable: ledger && 'Available in Tree and Off',
+				checked: foldFileEdits, onChange: change('foldFileEdits')
+			}),
+			jsx('div', { 'data-hermes-unavailable': ledger || undefined, children: jsx(ListRow, {
+				title: 'Compact rows', description: 'Use smaller text with no gaps between calls.',
+				action: jsx('span', { className: 'text-sm text-(--ui-text-secondary)', children: ledger ? 'Not used' : 'Built in' })
+			}) })
+		]
 	})
 }
 
@@ -260,44 +368,7 @@ function SettingsPage({ getPreferences, updatePreference }) {
 					})
 				]
 			}),
-			jsxs(SettingsGroup, {
-				title: 'Tool calls',
-				portal,
-				icon: ['Wrench', 'tools'],
-				children: [
-					jsx(ListRow, {
-						title: 'Layout and icons',
-						description: 'Tree and Ledger share custom tool and service icons. Off keeps Desktop’s original rows and icons.',
-						action: jsx('div', { role: 'group', 'aria-label': 'Tool call layout', children:
-							jsx(sdk.SegmentedControl, { options: toolLayouts, sizing: 'content', value: preferences.toolLayout, onChange: change('toolLayout') })
-						})
-					}),
-					preferences.toolLayout === 'tree' && jsx(TimestampsStatus, {}),
-					preferences.toolLayout === 'tree' && jsx(ToggleRow, {
-						label: 'Tree: expand by default',
-						description: 'Start trees unfolded without opening individual calls. Manual fold choices take precedence.',
-						checked: preferences.expandToolCalls,
-						onChange: change('expandToolCalls')
-					}),
-					jsx(ToggleRow, {
-						label: 'File edits: fold diffs by default',
-						description: 'Keep patches and file-edit diffs closed until you open them. Leave Hermes “Hide code diffs” off to keep them reopenable.',
-						checked: preferences.foldFileEdits,
-						onChange: change('foldFileEdits')
-					}),
-					jsx(ToggleRow, {
-						label: 'Output and diffs: taller boxes',
-						description: 'Opened calls and file-edit diffs show up to three times more lines before scrolling, within the window height. Short results keep their size.',
-						checked: preferences.tallerToolDetails,
-						onChange: change('tallerToolDetails')
-					}),
-					jsx(ListRow, {
-						title: 'Rows: compact',
-						description: 'Tool calls run one text size smaller, without gaps between them. Opened results keep their size.',
-						action: jsx('span', { className: 'text-sm text-(--ui-text-secondary)', children: 'Always on' })
-					})
-				]
-			}),
+			jsx(ToolCallSettings, { preferences, change, portal }),
 			jsxs(SettingsGroup, {
 				title: 'Composer',
 				portal,
@@ -3181,7 +3252,7 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, tool activity ledgers and foldable trees, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.16.4',
+	version: '0.17.0',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences
