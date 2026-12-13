@@ -324,6 +324,7 @@ test('queued prompts reveal the drawer and list, reopen on updates, and refold a
 
 const backgroundNotice = { text: '[IMPORTANT: Background process proc_invented completed (exit code 0).]', actions: false }
 const subagentNotice = { text: '[ASYNC DELEGATION invented result]', actions: false }
+const watchNotice = { text: '[IMPORTANT: Watch patterns disabled for process proc_example — too many matches]', actions: false }
 const queueOpen = page => page.locator('.status-section-trigger').getAttribute('aria-expanded')
 
 test('background and subagent notices alone neither reveal the drawer nor leave the list open, and status folding still applies', async () => {
@@ -336,7 +337,10 @@ test('background and subagent notices alone neither reveal the drawer nor leave 
 		assert.equal(await page.evaluate(() => window.queueClicks), 0, 'the list is never opened to read it')
 		await toggle(page).click()
 		await expanded(page, true)
-		await page.evaluate(notices => window.setFixtureQueue(notices), [backgroundNotice, subagentNotice])
+		await page.evaluate(notices => window.setFixtureQueue(notices), [backgroundNotice, subagentNotice,
+			{ text: '[Background process proc_example heartbeat #2 — still running after 60s]', actions: false },
+			{ text: '[IMPORTANT: 2 background process results arrived while this session was busy.]', actions: false },
+			{ text: '[IMPORTANT: 2 background subagent delegations completed.]', actions: false }])
 		await settle(page)
 		await expanded(page, true)
 		assert.equal(await queueOpen(page), 'false', 'a notice must not open the list of a drawer the user opened')
@@ -345,6 +349,60 @@ test('background and subagent notices alone neither reveal the drawer nor leave 
 		await page.evaluate(rows => window.setFixtureQueue(rows), [backgroundNotice, subagentNotice, { text: 'Invented queued prompt', actions: true }])
 		await expanded(page, true)
 		await queueExpanded(page, true)
+	} finally { await page.close() }
+})
+
+test('a watch limit alone or added to a folded prompt stays quiet', async () => {
+	const page = await fixture({ queued: [watchNotice] })
+	try {
+		await activatePlugin(page, source)
+		await settle(page)
+		assert.equal(await queueOpen(page), 'false')
+		const prompt = { text: '[draft] Example', actions: false }
+		await page.evaluate(rows => window.setFixtureQueue(rows), [prompt, backgroundNotice])
+		await expanded(page, true)
+		await toggle(page).click()
+		await expanded(page, false)
+		await page.evaluate(rows => window.setFixtureQueue(rows), [prompt, backgroundNotice, watchNotice])
+		await settle(page)
+		assert.equal(await toggle(page).getAttribute('aria-expanded'), 'false')
+	} finally { await page.close() }
+})
+
+test('same-count replacements use pending admissions and storage without opening for changing notices', async () => {
+	const page = await fixture({ queued: [backgroundNotice], anchor: 'session-tile:chat-a' })
+	try {
+		await page.evaluate(() => {
+			window.pluginHost.onEvent = (type, fn) => {
+				if (type === 'session.info') window.pending = fn
+				return () => { if (type === 'session.info') delete window.pending }
+			}
+			window.replace = (text, automation) => {
+				const key = 'hermes.desktop.composerQueue.v1'
+				const oldValue = localStorage.getItem(key)
+				const store = JSON.parse(oldValue)
+				const entry = store['chat-a'][0]
+				entry.text = text
+				entry.id += '-next'
+				if (automation !== undefined) window.pending?.({ session_id: 'chat-a', payload: { pending: [{ admission_id: entry.id, automation }] } })
+				const newValue = JSON.stringify(store)
+				localStorage.setItem(key, newValue)
+				if (automation === undefined) window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage, url: location.href }))
+			}
+		})
+		await activatePlugin(page, source)
+		await expanded(page, false)
+		await page.evaluate(() => window.replace('Automated wake', true))
+		await settle(page)
+		assert.equal(await queueOpen(page), 'false')
+		await page.evaluate(() => window.replace('[draft] Invented request', false))
+		await expanded(page, true)
+		await toggle(page).click()
+		await expanded(page, false)
+		await page.evaluate(() => window.replace('Edited in another window'))
+		await expanded(page, true)
+		await page.evaluate(() => window.disposePlugin())
+		assert.equal(await page.evaluate(() => Boolean(window.pending)), false)
 	} finally { await page.close() }
 })
 
@@ -387,7 +445,7 @@ test('only a changed set of prompts reveals again, and the drawer refolds once o
 })
 
 test('a prompt without actions or starting with a bracket still counts as a prompt', async () => {
-	for (const prompt of [{ text: 'Attachment only', actions: false }, { text: '[draft] Invented queued prompt', actions: true }, { text: '[draft] Invented admitted prompt', actions: true, server: true }]) {
+	for (const prompt of [{ text: 'Attachment only', actions: false }, { text: '[draft] Invented queued prompt', actions: true }, { text: '[draft] Invented admitted prompt', actions: true, server: true }, { text: '[draft] Prompt with an attachment', actions: false }]) {
 		const page = await fixture({ queued: [backgroundNotice] })
 		try {
 			await activatePlugin(page, source)
@@ -436,6 +494,13 @@ test('a notice in one composer stays folded while another composer holds a promp
 		await page.evaluate(() => { location.hash = '/chat-a' })
 		await page.evaluate(nativeFixture, { queued: [backgroundNotice], collapsed: both, anchor: 'workspace' })
 		await page.evaluate(nativeFixture, { scope: ['local', 'default', 'default', 'chat-b'], queued: 1, collapsed: both, anchor: 'session-tile:chat-b' })
+		await page.evaluate(() => {
+			for (const surface of document.querySelectorAll('[data-chat-surface]')) {
+				const dock = surface.firstElementChild
+				dock.dataset.composerOwner = surface.dataset.composerSurfaceId = surface.dataset.sessionAnchor
+				document.body.append(dock)
+			}
+		})
 		await activatePlugin(page, source)
 		await settle(page)
 		assert.deepEqual(await grips.evaluateAll(els => els.map(el => el.getAttribute('aria-expanded'))), ['false', 'true'])

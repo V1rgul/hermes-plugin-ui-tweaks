@@ -499,6 +499,25 @@ async function smoke(page, context, shot) {
 		await ledgers.nth(1).waitFor()
 		const counts = await ledgers.evaluateAll(all => all.map(node => Array.from(node.querySelectorAll('[data-hl-tool]'), button => Number(button.textContent)).reduce((a, b) => a + b, 0)))
 		check(counts.join() === '5,2', `A thought, not a model-step boundary, must split the ledger: ${counts}`)
+		// The redesign keeps this transcript mounted but inert under Settings. No reload or session change should be needed to apply either layout.
+		const keptRow = await page.locator('[data-tool-row]').first().elementHandle()
+		for (const name of ['Tree', 'Ledger']) {
+			await route('/settings?tab=plugins&plugin=hermes-wide-previews%3Asettings')
+			await choose(name)
+			await route('/ui-tweaks-example-batches')
+			if (name === 'Tree') {
+				const head = page.locator('[data-hermes-tree-head] button').first()
+				await head.click()
+				await head.click()
+			} else {
+				await ledgers.nth(1).waitFor()
+				await ledgers.first().locator('[data-hl-tool]').first().click()
+				await ledgers.first().locator('.hl-toggle').first().waitFor()
+			}
+			check(await keptRow.evaluate(row => row.isConnected || document.documentElement.dataset.shell !== 'portal'), 'The original chat must survive the route cover')
+		}
+		await keptRow.dispose()
+		report.checks.push('same-chat Ledger → Tree → Ledger through Settings keeps both layouts interactive')
 		await route('/ui-tweaks-example-ledger')
 		await page.getByText('Invented ledger data.', { exact: false }).waitFor()
 		await openWork()

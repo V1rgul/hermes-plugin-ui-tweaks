@@ -88,8 +88,11 @@ const settingsCardCss = `
 
 // Splitting a turn into batches reads each call's start time, which Hermes draws only while timestamps are on. Desktop has no settings row for them: `display.timestamps` in config.yaml keeps them on, and the `/timestamps` command switches them for the window it is typed in until that window reloads or closes. The plugin leaves the choice to the user: it says which applies and offers the config command, to copy or as a prompt the user sends to the agent.
 function timestampsOn(value) {
-	return value === true || value === 'true' || value === 1 || value === 'on'
+	return value === true || value === 'true' || value === 1
 }
+
+// Since Desktop 1.0.3 `profile` follows tile focus and pinned drafts, not the gateway that supplies the window's display config.
+const gatewayProfile = state => state?.gatewayProfile ?? state?.profile
 
 // What this window draws, as the tree controller last saw it: a chat call with a time means timestamps are on here, one without means off. Null until a chat call has been seen.
 export const drawnTimestamps = {
@@ -102,8 +105,7 @@ export const drawnTimestamps = {
 	}
 }
 
-function configCommand() {
-	const profile = host.state?.profile?.get?.()
+function configCommand(profile) {
 	return `hermes ${profile && profile !== 'default' ? `--profile ${profile} ` : ''}config set display.timestamps true`
 }
 
@@ -181,6 +183,7 @@ function useTimestampReveal(active, state, failure) {
 
 function TimestampsStatus({ active }) {
 	const [config, setConfig] = useState(typeof host.request === 'function' ? 'checking' : 'unknown')
+	const [target, setTarget] = useState(null)
 	const [drawn, setDrawn] = useState(drawnTimestamps.value)
 	const [failure, setFailure] = useState('')
 	const [copied, setCopied] = useState(false)
@@ -188,19 +191,42 @@ function TimestampsStatus({ active }) {
 	const selection = useRef(0)
 	useEffect(() => {
 		if (!active) return
-		const current = selection.current
 		setDrawn(drawnTimestamps.value)
-		setCopied(false)
-		setFailure('')
 		const listener = value => setDrawn(value)
 		drawnTimestamps.listeners.add(listener)
-		if (typeof host.request === 'function') {
-			host.request('config.get', { key: 'full' })
-				.then(result => { if (selection.current === current) setConfig(timestampsOn(result?.config?.display?.timestamps) ? 'on' : 'off') })
-				.catch(() => { if (selection.current === current) setConfig('unknown') })
+		const profile = gatewayProfile(host.state)
+		const connection = host.state?.connectionId
+		async function read(changed = false) {
+			const current = ++selection.current
+			setCopied(false)
+			setFailure('')
+			if (changed) { setConfig('checking'); setDrawn(null); setTarget(null) }
+			const name = profile?.get?.() || 'default'
+			const id = connection?.get?.()
+			try {
+				// A shared socket needs an explicit route, and a remote profile can have a different name on the host.
+				let route
+				if (host.profileRoutes && host.requestProfile) {
+					if (!id) throw new Error('No gateway connection')
+					const routes = await host.profileRoutes(id)
+					if (current !== selection.current) return
+					route = routes.find(r => r.connectionId === id && r.profile === name)
+					if (!route?.targetProfile) throw new Error('No matching gateway route')
+				}
+				const backend = route?.targetProfile || name
+				setTarget(!sdk.PROFILE_ID_ARG_RE || sdk.PROFILE_ID_ARG_RE.test(backend) ? backend : null)
+				if (!route && !host.request) { setConfig('unknown'); return }
+				const result = route ? await host.requestProfile(route, 'config.get', { key: 'full' }) : await host.request('config.get', { key: 'full' })
+				if (current === selection.current) setConfig(timestampsOn(result?.config?.display?.timestamps) ? 'on' : 'off')
+			} catch {
+				if (current === selection.current) { setTarget(null); setConfig('unknown') }
+			}
 		}
+		const stop = [profile, connection].map(atom => atom?.listen?.(() => read(true)))
+		read()
 		return () => {
 			selection.current++
+			for (const unsubscribe of stop) unsubscribe?.()
 			drawnTimestamps.listeners.delete(listener)
 		}
 	}, [active])
@@ -215,7 +241,7 @@ function TimestampsStatus({ active }) {
 		if (!box && typeof host.request === 'function') setConfig('checking')
 	}, [box])
 	if (!box) return null
-	const command = configCommand()
+	const command = configCommand(target)
 	// Orange, not red: without timestamps trees still work, only coarser.
 	const warning = 'var(--color-ds-warning, var(--ui-status-warning, #b45309))'
 	const status = {
@@ -242,7 +268,7 @@ function TimestampsStatus({ active }) {
 			if (selection.current === current) setFailure('copy failed; select the command instead')
 		}
 	}
-	const persistent = state !== 'on' && state !== 'checking'
+	const persistent = target && state !== 'on' && state !== 'checking'
 	// The command is a read-only field the user can select from; only the clipboard button inside it copies. The Desktop field and button when the SDK has them, plain ones otherwise.
 	// Desktop's field draws its suffix as a passive unit label (no pointer events); the button opts back in, and its negative margins keep the field at its own height. The `xs` field is as tall as the `sm` buttons beside it.
 	const copyButton = jsx(Button, { ...(sdk.Button ? { size: 'icon-xs', variant: 'ghost' } : {}), type: 'button', onClick: copy, style: { display: 'flex', pointerEvents: 'auto', marginBlock: '-0.25rem', marginInlineEnd: '-0.375rem' }, 'aria-label': copied ? 'Copied' : 'Copy command', title: copied ? 'Copied' : 'Copy command', children: shellIcon(copied ? 'Check' : 'Clipboard', copied ? 'check' : 'clippy') ?? (copied ? 'Copied' : 'Copy') })
@@ -850,6 +876,7 @@ function runsOf(content, rows, ledger = false) {
 
 function liveToolBatches() {
 	const turns = new Map()
+	let primary = null
 	const key = (connection, profile, session) => JSON.stringify([connection, profile, session])
 	function receive(event) {
 		const { type, session_id: session, connectionId, profile, admission_id: admission, seq, payload } = event
@@ -863,6 +890,7 @@ function liveToolBatches() {
 			return
 		}
 		if (type === 'message.start') {
+			if (session === host.state?.activeSessionId?.get?.()) rememberPrimary()
 			if (turn && (turn.admission === admission || (turn.epoch === event.replay_epoch && seq <= turn.seq))) return
 			turns.delete(route)
 			turns.set(route, { admission, seq, epoch: event.replay_epoch, step: null, ids: new Set(), calls: [] })
@@ -891,6 +919,14 @@ function liveToolBatches() {
 	}
 	const events = ['message.start', 'agent.step', 'tool.start', 'message.complete', 'session.replay_gap']
 	const off = events.map(type => host.onEvent?.(type, receive))
+	function rememberPrimary() {
+		const state = host.state
+		const session = state?.activeSessionId?.get?.()
+		if (session && session === state.focusedSessionId?.get() && state.focusedStoredSessionId?.get()) {
+			primary = { session, owner: state.focusedSessionOwner?.get() }
+		}
+	}
+	rememberPrimary()
 
 	function forContent(content, rows, starts) {
 		if (!turns.size || !rows.length) return null
@@ -899,7 +935,8 @@ function liveToolBatches() {
 		const main = anchor === 'workspace'
 		if (!main && (!anchor?.startsWith(tileAnchor) || state.focusedStoredSessionId?.get() !== anchor.slice(tileAnchor.length))) return null
 		const session = main ? state.activeSessionId?.get() : state.focusedSessionId?.get()
-		const owner = session === state.focusedSessionId?.get() ? state.focusedSessionOwner?.get() : { connectionId: state.connectionId?.get(), profile: state.profile?.get() }
+		// In All Profiles the primary can itself be a guest on this gateway. Remember only its last resolved owner, never the newly focused tile's.
+		const owner = main ? (primary?.session === session ? primary.owner : null) : state.focusedSessionOwner?.get()
 		if (!session || !owner) return null
 		const calls = turns.get(key(owner.connectionId, owner.profile, session))?.calls
 		if (!calls?.length) return null
@@ -923,6 +960,8 @@ function liveToolBatches() {
 	}
 	return {
 		forContent,
+		rememberPrimary,
+		forgetPrimary() { primary = null },
 		dispose() {
 			for (const unsubscribe of off) unsubscribe?.()
 			turns.clear()
@@ -2180,6 +2219,7 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	const members = new WeakMap()
 	const starts = new WeakMap()
 	const dirty = new Set()
+	const deferred = new WeakSet()
 	let cleanup = false
 	let focusChanged = false
 	let frameId = null
@@ -2294,9 +2334,14 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 		if (disposed) return
 		if (focusChanged) {
 			focusChanged = false
+			live.rememberPrimary()
 			for (const marker of doc.querySelectorAll(streamingMarker)) queueTurn(marker)
 		}
-		for (const content of dirty) if (content.isConnected) layout(content)
+		for (const content of dirty) {
+			if (!content.isConnected) continue
+			if ((treeEnabled() || ledgerEnabled()) && content.closest('[inert], [aria-hidden="true"]')) deferred.add(content)
+			else { deferred.delete(content); layout(content) }
+		}
 		dirty.clear()
 		ledgers?.flush(cleanup)
 		cleanup = false
@@ -2313,7 +2358,8 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 		if (turn) for (const content of turn.querySelectorAll(scope)) dirty.add(content)
 	}
 
-	function navigate() {
+	function navigate(resetPrimary = false) {
+		if (resetPrimary === true) live.forgetPrimary()
 		if (!host.onEvent || !treeEnabled()) return
 		// Several ownership atoms change together on a single click. Resolve them once, after focus has settled.
 		focusChanged = true
@@ -2322,9 +2368,14 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 
 	const observer = new win.MutationObserver(records => {
 		if (!treeEnabled() && !ledgerEnabled()) return
+		let revealed
 		for (const record of records) {
 			const target = record.target.nodeType === 1 ? record.target : record.target.parentElement
 			if (!target || target.closest('[data-hermes-ledger]')) continue
+			if (record.attributeName === 'inert' || record.attributeName === 'aria-hidden') {
+				if (!target.closest('[inert], [aria-hidden="true"]') && !target.parentElement?.closest(scope)) (revealed ??= new Set()).add(target)
+				continue
+			}
 			if (ledgerEnabled() && record.type === 'childList') {
 				if (target.matches(responseGroup)) ledgers.structure(target)
 				else if (target.matches(assistantRoot)) ledgers.structure(target.parentElement)
@@ -2360,13 +2411,19 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 				for (const inner of node.querySelectorAll(scope)) dirty.add(inner)
 			}
 		}
+		// Settings and inactive panes cover mounted messages. A layout refresh under that cover sees no eligible rows.
+		if (revealed) for (const root of outermost(revealed)) {
+			if (deferred.has(root)) dirty.add(root)
+			for (const content of root.querySelectorAll(scope)) if (deferred.has(content)) dirty.add(content)
+		}
 		schedule()
 	})
-	observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['datetime', 'data-message-streaming'] })
+	observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ['datetime', 'data-message-streaming', 'inert', 'aria-hidden'] })
 	doc.addEventListener('click', onClick, true)
 
 	function refresh() {
 		cleanup = !!ledgers?.size
+		if (treeEnabled()) live.rememberPrimary()
 		style.textContent = (treeEnabled() ? treeToggleStyles + toolTreeStyles : '') + (ledgerEnabled() ? ledgerStyles : '')
 		for (const content of doc.querySelectorAll(scope)) dirty.add(content)
 		if (frameId !== null) win.cancelAnimationFrame(frameId)
@@ -2656,6 +2713,14 @@ const gatewaySocket = /\/api\/ws(\?|$)/
 const mainSurface = '[data-chat-surface][data-composer-target="main"]'
 const tileAnchor = 'session-tile:'
 
+// FloatingComposerSurface moves the whole composer to document.body, leaving its matching id on the chat.
+function composerSurface(el) {
+	const surface = el?.closest('[data-chat-surface]')
+	if (surface) return surface
+	const owner = el?.closest('[data-composer-owner]')?.dataset.composerOwner
+	return owner ? el.ownerDocument.querySelector(`[data-chat-surface][data-composer-surface-id="${CSS.escape(owner)}"]`) : null
+}
+
 export function installDuplicateResync({ doc = document, host, getPreferences = () => defaultPreferences, notify = () => {}, delays = {} }) {
 	const win = doc.defaultView
 	const { settle = 3000, verify = 8000, poll = 400, socketWait = 15000, minRunning = 900 } = delays
@@ -2729,7 +2794,7 @@ export function installDuplicateResync({ doc = document, host, getPreferences = 
 	}
 
 	function viewOf(el, knownDuplicates) {
-		const surface = el?.closest('[data-chat-surface]')
+		const surface = composerSurface(el)
 		const id = sessionOf(surface)
 		const working = busy(id)
 		// Mid-turn paint is transient by nature; only a settled chat is judged.
@@ -2745,8 +2810,8 @@ export function installDuplicateResync({ doc = document, host, getPreferences = 
 		running = id
 		emitState()
 		const started = Date.now()
-		// Disposal, or the chat switching away during an await, ends the resync without dispatching or reporting.
-		const current = () => !disposed && sessionOf(surface) === id
+		// Reconnecting can coincide with the first send of a new turn. Never rebuild or verify its transient transcript.
+		const current = () => !disposed && surface.isConnected && sessionOf(surface) === id && !busy(id) && (manual || getPreferences().autoResync)
 		try {
 			pruneSockets()
 			let targets = [...sockets].filter(socket => socket.readyState === 1)
@@ -2762,6 +2827,7 @@ export function installDuplicateResync({ doc = document, host, getPreferences = 
 			for (const socket of targets) socket.dispatchEvent(new win.MessageEvent('message', { data: frame }))
 			// Verification always reads the chat afresh.
 			let run = scan(surface)
+			const hadDuplicates = Boolean(run)
 			for (let waited = 0; run && waited < verify; waited += poll) {
 				await wait(poll)
 				if (!current()) return
@@ -2776,7 +2842,7 @@ export function installDuplicateResync({ doc = document, host, getPreferences = 
 				notify({ id: `${ID}-duplicates`, kind: 'warning', message: 'Duplicated messages remain after resyncing.', action: { label: 'Reload window', onClick: () => win.location.reload() } })
 			} else {
 				if (main) unresolved = null
-				if (manual) notify({ kind: 'success', message: 'Chat resynced from the server.' })
+				if (manual) notify(hadDuplicates ? { kind: 'success', message: 'Duplicated messages cleared.' } : { kind: 'info', message: 'Chat resync requested.' })
 			}
 		} finally {
 			// Keep the sweep visible long enough to be seen, even when the rebuild is instant.
@@ -2842,7 +2908,7 @@ export function installDuplicateResync({ doc = document, host, getPreferences = 
 		},
 		viewOf,
 		async resyncFrom(el) {
-			const surface = el?.closest('[data-chat-surface]')
+			const surface = composerSurface(el)
 			// Desktop focuses a tile on pointerdown, before the click lands here.
 			const id = sessionOf(surface)
 			if (!id) {
@@ -3128,11 +3194,16 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 		return null
 	}
 
-	// Background-process and subagent results wait in the queue as automatic turns while a turn runs. Desktop stores them as server rows offering no edit or steer (`serverControls` empty) and carrying the gateway's bracketed notice ("[IMPORTANT: Background process …", "[ASYNC DELEGATION …"). Every other entry is a prompt; one with attachments offers no controls either, so the text decides.
-	const isPrompt = entry => !entry?.serverStatus || entry.serverControls?.length > 0 || !String(entry.text ?? '').trimStart().startsWith('[')
+	// Desktop drops the admission's automation flag when projecting the queue. Match the gateway's process and delegation notices only on server rows without actions: an attachment can also suppress the controls, so a leading bracket alone is not a notice.
+	const notice = /^\s*\[(?:ASYNC DELEGATION\b|Background process\b|IMPORTANT: (?:Watch patterns disabled for process\b|Background process\b|\d+ background (?:process(?:es)?|subagent delegations)\b))/
+	// Admission IDs are unique (the authority generates UUIDs). Keep just the flag, never a copy of the pending payload.
+	const automation = new Map()
+	const isPrompt = entry => !entry?.serverStatus || entry.serverControls?.length > 0 || !(automation.get(entry.id) ?? notice.test(entry.text))
 	// Retain comparison text only for queues still in Desktop's store, not every session ever opened in this window.
 	const examinedQueues = new Map()
+	let queueRevision = 0
 	const queueStore = storageReader(win, queueStoreKey, '{}', value => {
+		queueRevision++
 		const store = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 		for (const key of examinedQueues.keys()) if (!store[key]?.length) examinedQueues.delete(key)
 		return store
@@ -3141,7 +3212,7 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 
 	// The session key Desktop gives this composer's queue, when the DOM names it: a split tile's anchor, else the primary chat's route. After a compression Desktop keys the queue by the lineage root instead, which the DOM does not name.
 	function ownQueueKey(button) {
-		const anchor = button.closest('[data-chat-surface]')?.dataset.sessionAnchor
+		const anchor = composerSurface(button)?.dataset.sessionAnchor
 		if (anchor?.startsWith('session-tile:')) return anchor.slice('session-tile:'.length) || null
 		if (anchor !== 'workspace') return null
 		const path = win.location.hash.replace(/^#/, '').split(/[?#]/)[0]
@@ -3168,7 +3239,7 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 		return prompts.length ? JSON.stringify(prompts) : null
 	}
 
-	function flush() {
+	function flush(queueChanged = false) {
 		if (disposed) return
 		restoreChoices()
 		for (const button of candidates) {
@@ -3182,7 +3253,7 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 				// Header text changes with the queue count/status, without parsing a translated label.
 				const fresh = previous?.queue !== queue || !previous.expand
 				let prompts = fresh ? null : previous.prompts
-				if (fresh || previous.text !== text) {
+				if (fresh || previous.text !== text || queueChanged) {
 					const before = prompts
 					// An unmatched queue keeps the plain behavior: every change reveals it.
 					const found = queuedPrompts(button, text)
@@ -3275,6 +3346,35 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 	})
 	doc.addEventListener('click', onClick, true)
 	doc.addEventListener('click', onClicked)
+	// An edit can replace an admission without changing the count or mounting any rows. Plugins hear session.info before Desktop saves its queue, so read after dispatch.
+	let queueFrame = null
+	let checkedRevision = -1
+	function queueChanged() {
+		if (queueFrame !== null || !getPreferences().expandQueuedPrompts) return
+		queueFrame = win.requestAnimationFrame(() => {
+			queueFrame = null
+			if (!getPreferences().expandQueuedPrompts) return
+			queueStore()
+			if (queueRevision === checkedRevision) return
+			checkedRevision = queueRevision
+			for (const button of doc.querySelectorAll(selector)) if (queues.has(button)) candidates.add(button)
+			flush(true)
+		})
+	}
+	const storageChanged = event => { if (event.key === queueStoreKey) queueChanged() }
+	const stopPending = host.onEvent?.('session.info', event => {
+		const pending = event.payload?.pending_submissions ?? event.payload?.pending
+		if (!Array.isArray(pending) || !pending.length || event.replayed) return
+		for (const row of pending) {
+			if (typeof row?.automation !== 'boolean' || !row.admission_id) continue
+			if (automation.get(row.admission_id) === row.automation) continue
+			automation.set(row.admission_id, row.automation)
+			queueRevision++
+			if (automation.size > 512) automation.delete(automation.keys().next().value)
+		}
+		queueChanged()
+	})
+	win.addEventListener('storage', storageChanged)
 	win.addEventListener('hashchange', navigate)
 	observer.observe(doc, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'inert', 'aria-hidden'] })
 	refresh()
@@ -3288,6 +3388,9 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 			doc.removeEventListener('click', onClick, true)
 			doc.removeEventListener('click', onClicked)
 			win.removeEventListener('hashchange', navigate)
+			win.removeEventListener('storage', storageChanged)
+			stopPending?.()
+			if (queueFrame !== null) win.cancelAnimationFrame(queueFrame)
 			if (navigationFrame !== null) win.cancelAnimationFrame(navigationFrame)
 			restoreChoices()
 			if (restores.size) scheduleRestore()
@@ -3321,15 +3424,17 @@ export default {
 		window.addEventListener('hashchange', remember)
 		ctx.onDispose(() => window.removeEventListener('hashchange', remember))
 		// A focus change can resolve a mounted tile's owner without changing its rows.
-		for (const store of [chats, host.state.profile, host.state.connectionId]) {
+		for (const store of [chats, gatewayProfile(host.state), host.state.connectionId]) {
 			if (store?.listen) ctx.onDispose(store.listen((...args) => {
 				if (store === chats) rememberChat(args[0])
 				status.navigate(...args)
-				tree.navigate()
+				if (store !== chats) drawnTimestamps.set(null)
+				tree.navigate(store !== chats)
 			}))
 		}
 		if (host.onEvent) {
-			const { focusedSessionId, focusedSessionOwner } = host.state
+			const { activeSessionId, focusedSessionId, focusedSessionOwner } = host.state
+			if (activeSessionId?.listen) ctx.onDispose(activeSessionId.listen(() => tree.navigate(true)))
 			if (focusedSessionId?.listen) ctx.onDispose(focusedSessionId.listen(tree.navigate))
 			if (focusedSessionOwner?.listen) ctx.onDispose(focusedSessionOwner.listen((next, prev) => {
 				if (next?.connectionId !== prev?.connectionId || next?.profile !== prev?.profile) tree.navigate()
