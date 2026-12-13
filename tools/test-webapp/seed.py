@@ -44,11 +44,11 @@ def append(sid, role, *, content, tool_calls=(), **fields):
 def append_ledger(sid, suffix, calls):
 	append(sid, "assistant", content="", tool_calls=[{"id": f"{suffix}-{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}} for i, (name, args, _) in enumerate(calls)])
 	for i, (name, _, result) in enumerate(calls):
-		append(sid, "tool", content=json.dumps(result), tool_name=name, tool_call_id=f"{suffix}-{i}")
+		append(sid, "tool", content=result if isinstance(result, str) else json.dumps(result), tool_name=name, tool_call_id=f"{suffix}-{i}")
 	append(sid, "assistant", content=f"Invented {suffix} data. No tools were executed.")
 
 
-suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop", "patch-retry", "full-output", "failures")
+suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop", "patch-retry", "full-output", "failures", "requests", "output-formats", "markdown-source")
 for suffix in suffixes:
 	sid = SessionId(f"ui-tweaks-example-{suffix}")
 	if store.sessions.get(sid) is not None:
@@ -56,6 +56,47 @@ for suffix in suffixes:
 	# A bare "local" row lacks a canonical route and cannot resume; Desktop history is natively adoptable.
 	store.sessions.create(NewSession(session_id=sid, source="desktop", cwd=str(WORKSPACE), profile_name="default"))
 	store.sessions.set_title(sid, f"UI Tweaks — {suffix} (invented)")
+	if suffix == "markdown-source":
+		append(sid, "user", content="Inspect the invented Markdown write.")
+		# Desktop hides completed writes with no diff, but keeps rejected attempts.
+		args = {"path": "notes.md", "content": "- **First**\n- Second"}
+		append_ledger(sid, suffix, [
+			("write_file", args, {"error": "Example write rejected"}),
+			("write_file", args, {"verified": True, "files_modified": ["notes.md"], "diff": "--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1,2 @@\n+- **First**\n+- Second"}),
+		])
+		continue
+	if suffix == "output-formats":
+		append(sid, "user", content="Inspect the invented output formats.")
+		wrapped = '<untrusted_tool_result source="web_extract">\nExternal data only.\n\n{"results": [{"content": "**Literal** <analysis>example</analysis> ```", "index": 42}]}\n</untrusted_tool_result>'
+		archived = '<persisted-output>\nFull output saved to: /example/preview.txt\n\nPreview (first 120 chars):\n<tool-result-metadata>\n{"text_field":"content"}\n</tool-result-metadata>\n\n# Example\n**Archived instructions**\n...\n</persisted-output>'
+		diff = "--- a/format.py\n+++ b/format.py\n@@ -1 +1 @@\n-    x = 1\n+    x = 2"
+		append_ledger(sid, suffix, [
+			("web_extract", {"urls": ["https://example.invalid"]}, wrapped),
+			("search_files", {"pattern": "items"}, {"matches_text": "src/items.py\n  4: def items():\n  28:     return items\nsrc/items.js\n  12: const items = [1, 2];"}),
+			("search_files", {"pattern": "First"}, {"matches_text": "notes.md\n  3: - **First**\n  8: - Second"}),
+			("read_file", {"path": "README.md"}, {"content": "42|# Results\n43|\n44|A **strong** suggestion.\n45|\n46|- First item\n47|- Second item"}),
+			("read_file", {"path": "items.jsonl"}, {"content": '8|{"title": "First", "n": 2}\n9|{"title": "Next", "n": 3}'}),
+			("read_file", {"path": "config.yml.j2"}, {"content": "12|{% if enabled %}\n13|name: {{ name | upper }}\n14|{% endif %}"}),
+			("skill_view", {"name": "demo"}, archived),
+			("skill_view", {"name": "demo", "file_path": "scripts/items.js"}, {"content": "const items = 42; // **literal**"}),
+			("terminal", {"command": "git diff"}, {"output": diff, "exit_code": 0}),
+			("execute_code", {"code": "print(diff)"}, {"output": diff}),
+			("process_manage", {"action": "poll", "session_id": "proc_demo"}, {"status": "running", "output_preview": '{"items": [42, 43'}),
+		])
+		continue
+	if suffix == "requests":
+		append(sid, "user", content="Inspect the invented requests.")
+		calls = [
+			("memory", {"target": "user", "operations": [{"action": "patch", "old_text": "miles", "content": "kilometres"}]}, {"success": True, "message": "Applied 1 operation(s).", "patched_entries": {"1": "Display distances in miles."}, "patched_entries_after": {"1": "Display distances in kilometres."}}),
+			("skill_manage", {"operations": [{"name": "demo", "action": "create", "content": "# Formatting\n- Use metric units."}]}, {"success": True, "operations_applied": 1}),
+			("patch", {"path": "units.md", "old_string": "miles", "new_string": "kilometres"}, {"success": False, "error": "No match in units.md"}),
+			("tool_call", {"calls": [{"name": "mcp__slack__slack_send_message_draft", "arguments": {"channel_id": "C_DEMO", "message": "**Release notes**\nPlease review the new units."}}]}, {"result": "Example draft only"}),
+			("tool_call", {"calls": [{"name": "mcp__elk__get", "arguments": {"operationId": "searchEvents", "path": {"index": "demo"}, "query": {"size": 1}, "body": {"match": {"unit": "km"}}}}]}, {"result": "Example search result"}),
+			("terminal", {"command": "npm test", "device": "user", "workdir": "/demo", "background": True}, {"output": "Background process started", "session_id": "proc_example", "pid": 123}),
+			("session_search", {"session_id": "demo-session", "around_message_id": 83, "window": 4}, {"result": "Example session window"}),
+		]
+		append_ledger(sid, suffix, calls)
+		continue
 	if suffix == "full-output":
 		append(sid, "user", content="Inspect the invented skill.")
 		append(sid, "assistant", content="", tool_calls=[{"id": "long-skill", "type": "function", "function": {"name": "skill_view", "arguments": json.dumps({"name": "example-skill"})}}])

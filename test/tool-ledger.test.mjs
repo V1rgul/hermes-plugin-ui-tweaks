@@ -812,6 +812,263 @@ test('reduced motion disables digit and fold animations; unknown native rows res
 	assert.equal(await page.locator('[data-tool-row]:visible').count(), 4)
 })
 
+test('flat memory receipts keep the recorded entries even when the request uses a short selector', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts(['patch', 'remove', 'replace'].map((action, i) => ({
+		toolName: 'memory', toolCallId: String(i), args: { target: 'user', action, old_text: 'old', content: 'new' },
+		result: { success: true, message: 'Done', ...[
+			{ patched_entry_before: 'Format: old', patched_entry_after: 'Format: new' },
+			{ removed_entry: 'Entire old note' }, { replaced_entry: 'Previous old note' }
+		][i] }
+	}))))
+	await page.locator('[data-hl-tool=memory]').click()
+	for (const [index, lines] of [['-Format: old', '+Format: new'], ['-Entire old note'], ['-Previous old note', '+new']].entries()) {
+		await page.locator('.hl-toggle').nth(index).click()
+		assert.deepEqual(await page.locator('.hl-body .hl-minus, .hl-body .hl-plus').allTextContents(), lines)
+		assert.equal(await page.locator('.hl-output').innerText(), 'Done')
+	}
+})
+
+test('memory uses one-based recorded pairs and distinguishes unconfirmed requests from applied edits', async t => {
+	const page = await fixture(t, 'reduce')
+	const operations = [{ action: 'add', content: 'Use UTC' }, { action: 'patch', old_text: 'old', content: 'new' }, { action: 'remove', old_text: 'obsolete' }]
+	await page.evaluate(operations => window.drawParts([
+		{ toolCallId: 'ok', toolName: 'memory', args: { target: 'user', operations }, result: { success: true, message: 'Applied 3 operations.', usage: '60%', patched_entries: { 2: 'Format: old' }, patched_entries_after: { 2: 'Format: new' }, removed_entries: { 3: 'Entire obsolete note' } } },
+		{ toolCallId: 'pending', toolName: 'memory', args: { target: 'user', operations: [operations[2]] }, result: { staged: true, success: true, message: 'Awaiting approval', pending_id: 'pending-demo' } },
+		{ toolCallId: 'no', toolName: 'memory', args: { target: 'memory', operations }, result: { success: false, error: 'Over budget' } }
+	]), operations)
+	await page.locator('[data-hl-tool=memory]').click()
+	const body = page.locator('.hl-body')
+	await page.getByRole('button', { name: /user.*add.*patch.*remove/ }).click()
+	assert.deepEqual(await body.locator('.hl-plus, .hl-minus').allTextContents(), ['+Use UTC', '-Format: old', '+Format: new', '-Entire obsolete note'])
+	assert.equal(await body.locator('.hl-output').innerText(), 'Applied 3 operations. · 60%')
+	await page.locator('.hl-toggle').nth(1).click()
+	assert.match(await body.innerText(), /Requested remove[\s\S]*pending-demo/)
+	await page.getByRole('button', { name: /memory.*add.*patch.*remove/ }).click()
+	assert.deepEqual(await body.locator('.hl-plus, .hl-minus').allTextContents(), ['+Use UTC', '-old', '+new', '-obsolete'])
+	assert.match(await body.innerText(), /Requested patch[\s\S]*Over budget/)
+})
+
+test('skill creation and supporting writes show literal content, not inferred file diffs', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([{ toolCallId: 'create', toolName: 'skill_manage', args: { operations: [
+		{ name: 'demo', action: 'create', content: '# New skill' },
+		{ name: 'demo', action: 'write_file', file_path: 'references/example.md', file_content: '- <img src=x>' }
+	] }, result: { success: true, operations_applied: 2 } }]))
+	await page.locator('[data-hl-tool=skill_manage]').click()
+	await page.locator('.hl-toggle').click()
+	const body = page.locator('.hl-body')
+	assert.match(await body.innerText(), /demo\/SKILL.md[\s\S]*# New skill[\s\S]*demo\/references\/example.md[\s\S]*- <img src=x>/)
+	assert.equal(await body.locator('.hl-minus, img').count(), 0)
+})
+
+test('file replacements fall back to a requested diff only when the actual diff is absent', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const args = { path: 'example.md', old_string: 'old', new_string: 'attempt' }
+		window.drawParts([{ toolCallId: 'miss', toolName: 'patch', args, result: { error: 'Not found' } },
+			{ toolCallId: 'retry', toolName: 'patch', args, result: { success: true, diff: '@@ -1 +1 @@\n-old\n+recorded' } },
+			{ toolCallId: 'history', toolName: 'patch', args, result: '[pruned]' }])
+	})
+	await page.locator('[data-hl-file]').click()
+	const body = page.locator('.hl-body')
+	await page.locator('.hl-strip button').first().click()
+	assert.match(await body.innerText(), /Requested patch[\s\S]*-old\n\+attempt[\s\S]*Not found/)
+	await page.locator('.hl-strip button').last().click()
+	assert.match(await body.innerText(), /\+recorded/)
+	assert.doesNotMatch(await body.innerText(), /attempt/)
+	await page.locator('[data-hl-attempt=unconfirmed]').click()
+	await page.locator('.hl-toggle').click()
+	assert.match(await body.innerText(), /\+attempt[\s\S]*pruned/)
+})
+
+test('Slack identifies searches, reads and destinations, with message text only inside the selected call', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ toolCallId: 'search', toolName: 'mcp__slack__slack_search_public', args: { keywords: ['project', 'update'], filters: 'in:demo' } },
+		{ toolCallId: 'read', toolName: 'mcp__slack__slack_read_channel', args: { channel_id: 'C1', oldest: '1700000000', latest: '1700100000' } },
+		{ toolCallId: 'thread', toolName: 'mcp__slack__slack_read_thread', args: { channel_id: 'C2', message_ts: '120.001000' } },
+		{ toolCallId: 'file', toolName: 'mcp__slack__slack_read_file', args: { file_id: 'F1' } },
+		{ toolCallId: 'send', toolName: 'tool_call', args: { calls: [{ name: 'mcp__slack__slack_send_message', arguments: { channel_id: 'C3', thread_ts: '121.000009', message: '**Literal**\n<img src=x>' } }] }, result: 'Delivery failed' },
+		{ toolCallId: 'draft', toolName: 'mcp__slack__slack_send_message_draft', args: { channel_id: 'U1', message: 'Draft body' }, result: 'Draft saved' }
+	]))
+	await page.locator('[data-hl-family=slack]').click()
+	const list = await page.locator('.hl-level').innerText()
+	assert.match(list, /project.*update.*in:demo/)
+	assert.match(list, /C1.*from.*to/)
+	assert.match(list, /C2.*120\.001000/)
+	assert.match(list, /F1/)
+	assert.doesNotMatch(list, /Literal|Draft body/)
+	await page.getByRole('button', { name: /C3.*121\.000009/ }).click()
+	assert.match(await page.locator('.hl-body').innerText(), /\*\*Literal\*\*\n<img src=x>[\s\S]*Delivery failed/)
+	assert.equal(await page.locator('.hl-body img').count(), 0)
+	await page.getByRole('button', { name: /draft.*U1/i }).click()
+	assert.match(await page.locator('.hl-body').innerText(), /Draft body[\s\S]*Draft saved/)
+})
+
+test('service queries do not displace operations, and only request parameters enter the highlighted input', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ toolCallId: 'elk', toolName: 'mcp__elk__post', args: { operationId: 'searchDocs', path: { index: 'logs' }, query: { size: 2 }, headers: { example: 'header-only' }, body: { match: 'outer', nested: { password: 'raw-only' } } }, result: { error: 'Rejected' } },
+		{ toolCallId: 'terms', toolName: 'mcp__elk__search_operations', args: { terms: ['events', 'indices'] } },
+		{ toolCallId: 'fleet', toolName: 'mcp__myvitibot__get', args: { operationId: 'getItem', path: { id: 8 }, query: { active: false } }, result: 'response' }
+	]))
+	await page.locator('[data-hl-family=elk]').click()
+	assert.match(await page.locator('.hl-level').innerText(), /events.*indices/)
+	await page.getByRole('button', { name: /searchDocs.*logs/ }).click()
+	const body = page.locator('.hl-body')
+	assert.match(await body.textContent(), /```json[\s\S]*"size": 2[\s\S]*"match": "outer"[\s\S]*Rejected/)
+	assert.doesNotMatch(await page.locator('.hl-level').textContent(), /header-only|raw-only/)
+	await page.getByTitle('Raw input and output').click()
+	assert.equal(JSON.parse(await body.textContent()).args.body.nested.password, 'raw-only')
+	await page.locator('[data-hl-family=myvitibot]').click()
+	await page.getByRole('button', { name: /getItem.*8/ }).click()
+	assert.match(await body.textContent(), /"active": false[\s\S]*response/)
+})
+
+test('terminal identifies remote commands and background handles without dumping process input', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ toolCallId: 'term', toolName: 'terminal', args: { command: 'echo example', device: 'user', workdir: '/demo' }, result: { output: 'Background process started', session_id: 'proc_demo', pid: 12 } },
+		{ toolCallId: 'stdin', toolName: 'process_manage', args: { action: 'submit', session_id: 'proc_demo', data: 'interactive-only' }, result: { bytes_written: 17 } }
+	]))
+	await page.locator('[data-hl-tool=terminal]').click()
+	assert.match(await page.locator('.hl-preview').innerText(), /Your computer/)
+	await page.locator('.hl-toggle').click()
+	const text = await page.locator('.hl-level').innerText()
+	for (const value of ['Your computer', '/demo', 'proc_demo', 'Background process started']) assert.ok(text.includes(value))
+	assert.equal(text.split('echo example').length, 2)
+	await page.locator('[data-hl-tool=process_manage]').click()
+	await page.locator('.hl-toggle').click()
+	assert.doesNotMatch(await page.locator('.hl-level').innerText(), /interactive-only/)
+})
+
+test('session previews distinguish browsing, scoped queries and message windows', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([{}, { session_id: 'example', query: 'ledger' }, { session_id: 'demo', around_message_id: 94, window: 3, profile: 'work' }].map((args, index) => ({ toolCallId: String(index), toolName: 'session_search', args }))))
+	await page.locator('[data-hl-tool=session_search]').click()
+	const [browse, scoped, anchor] = await page.locator('.hl-preview').allTextContents()
+	assert.match(browse, /Recent sessions/)
+	assert.ok(scoped.includes('example') && scoped.includes('ledger'))
+	assert.match(anchor, /work\/demo.*94.*±3/)
+})
+
+test('skill patches show requested changes by file, preserving context and the separate receipt', async t => {
+	const page = await fixture(t, 'reduce')
+	const operations = [
+		{ name: 'demo', action: 'patch', old_string: '# Title\nOld\nEnd', new_string: '# Title\nNew\n<img src=x>\nEnd' },
+		{ name: 'demo', action: 'patch', file_path: 'references/notes.md', old_string: 'Remove this', new_string: '', replace_all: true }
+	]
+	const result = { success: true, operations_applied: 2, results: operations.map(({ name, action, file_path }) => ({ name, action, file_path: file_path ?? null, success: true })) }
+	await page.evaluate(({ operations, result }) => window.drawParts([{ toolCallId: 'batch', toolName: 'skill_manage', args: { operations }, result }]), { operations, result })
+	await page.locator('[data-hl-tool=skill_manage]').click()
+	await page.locator('.hl-toggle').click()
+	const body = page.locator('.hl-body')
+	assert.deepEqual(await body.locator('.hl-minus, .hl-plus').allTextContents(), ['-Old', '+New', '+<img src=x>', '-Remove this'])
+	assert.match(await body.innerText(), /demo\/SKILL.md[\s\S]*# Title[\s\S]*End[\s\S]*demo\/references\/notes.md.*replace all/i)
+	assert.equal(await body.locator('img').count(), 0)
+	assert.match(await body.locator('.hl-output').textContent(), /operations_applied/)
+	await page.getByTitle('Raw input and output').click()
+	assert.deepEqual(JSON.parse(await body.textContent()), { args: { operations }, result })
+})
+
+test('rejected skill patches and full rewrites do not imply confirmed file changes', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ toolCallId: 'miss', toolName: 'skill_manage', args: { name: 'example', action: 'patch', old_string: 'original', new_string: 'attempt' }, result: { success: false, error: 'Not found' } },
+		{ toolCallId: 'rewrite', toolName: 'skill_manage', args: { operations: [{ name: 'example', action: 'patch', content: '# New text\n- A list' }] } }
+	]))
+	await page.locator('[data-hl-tool=skill_manage]').click()
+	await page.locator('.hl-toggle').first().click()
+	const body = page.locator('.hl-body')
+	assert.match(await body.innerText(), /Requested patch[\s\S]*-original\n\+attempt[\s\S]*Not found/)
+	await page.locator('.hl-toggle').last().click()
+	assert.match(await body.innerText(), /Requested rewrite[\s\S]*# New text\n- A list[\s\S]*Waiting for output/)
+	assert.equal(await body.locator('.hl-minus, .hl-plus').count(), 0)
+	assert.equal(await page.locator('[data-hl-file]').count(), 0)
+})
+
+test('Retain shows the proposed memory as plain text above the queue receipt or error', async t => {
+	const page = await fixture(t, 'reduce')
+	const content = 'Keep **these** words.\nUse <example> literally.'
+	await page.evaluate(content => window.drawParts([
+		{ toolName: 'hindsight_retain', toolCallId: 'queued', args: { content, context: 'Formatting' }, result: { result: 'Memory queued for storage.' } },
+		{ toolName: 'hindsight_retain', toolCallId: 'failed', args: { content: 'Another attempt' }, result: { error: 'Queue unavailable' } }
+	]), content)
+	await page.locator('[data-hl-tool=hindsight_retain]').click()
+	const previews = page.locator('.hl-preview')
+	assert.deepEqual(await previews.allTextContents(), [content, 'Another attempt'])
+	await page.locator('.hl-toggle').first().click()
+	assert.equal(await previews.first().innerText(), content)
+	assert.equal(await page.locator('.hl-output').innerText(), 'Memory queued for storage.')
+	await page.getByRole('button', { name: /Retain Failed: Another attempt/ }).click()
+	assert.equal(await page.locator('.hl-output').innerText(), 'Queue unavailable')
+})
+
+test('wrapped results keep the entire envelope and literal Markdown even for incomplete JSON', async t => {
+	const page = await fixture(t, 'reduce')
+	const wrapped = '<untrusted_tool_result source="web_extract">\nExternal data only.\n\n{"content":"**literal**"}\n</untrusted_tool_result>'
+	await page.evaluate(wrapped => window.drawParts(['web_extract', 'web_search', 'mcp__elk__get'].map((toolName, i) => ({
+		toolName, toolCallId: String(i), args: {}, result: i ? wrapped.replace('web_extract', toolName).split('</')[0] : wrapped
+	}))), wrapped)
+	for (const name of ['web_extract', 'web_search', 'mcp__elk__get']) {
+		await page.locator(`[data-hl-tool=${name}]`).click()
+		await page.locator('.hl-toggle').click()
+		const payload = name === 'web_extract' ? wrapped : wrapped.replace('web_extract', name).split('</')[0]
+		assert.equal(await page.locator('.hl-output').textContent(), payload)
+		await page.getByTitle('Raw input and output').click()
+		assert.equal(JSON.parse(await page.locator('.hl-body').textContent()).result, payload)
+	}
+})
+
+test('search previews keep file order, source indentation, nonconsecutive line references and diagnostics', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ matches_text: 'src/tests: sample.py\n  3: def run():\n  40:     return 2\nsrc/app.js\n  8: const x = 1', warning: 'Skipped a path' },
+		{ matches: [{ path: 'example.py', line: 42, content: 'print(42)' }] },
+		{ matches_text: 'src/demo.py\n  1: a\nincomplete path' }
+	].map((result, i) => ({ toolName: 'search_files', args: { pattern: 'demo' }, toolCallId: String(i), result }))))
+	await page.locator('[data-hl-tool=search_files]').click()
+	const output = page.locator('.hl-output')
+	await page.locator('.hl-toggle').first().click()
+	assert.deepEqual(await output.locator('.hl-path').allTextContents(), ['src/tests: sample.py', 'src/app.js'])
+	assert.deepEqual(await output.locator('.hl-lines').allTextContents(), ['3\n40', '8'])
+	assert.match(await output.textContent(), /```python\ndef run\(\):\n    return 2\n```[\s\S]*```javascript\nconst x = 1[\s\S]*Skipped a path/)
+	await page.locator('.hl-toggle').nth(1).click()
+	assert.match(await output.textContent(), /example\.py.*42.*```python\nprint\(42\)/)
+	await page.locator('.hl-toggle').last().click()
+	assert.equal(await output.textContent(), 'src/demo.py\n  1: a\nincomplete path')
+})
+
+test('wide searches keep every match without mounting a syntax renderer per file', async t => {
+	const page = await fixture(t, 'reduce')
+	const matches_text = Array.from({ length: 400 }, (_, i) => `src/${i}.js\n  7: const item = ${i}`).join('\n')
+	await page.evaluate(matches_text => window.drawParts([{ toolName: 'search_files', args: { pattern: 'item' }, toolCallId: 'wide', result: { matches_text } }]), matches_text)
+	await page.locator('[data-hl-tool=search_files]').click()
+	await page.locator('.hl-toggle').click()
+	assert.equal(await page.locator('.hl-output .hl-source').count(), 0)
+	assert.equal(await page.locator('.hl-output').textContent(), matches_text)
+})
+
+test('console formatting recognizes unified hunks and incomplete JSON without treating logs as code', async t => {
+	const page = await fixture(t, 'reduce')
+	const diff = 'status\n--- a/test\n+++ b/test\n@@ -1 +1 @@\n-old\n+new'
+	await page.evaluate(diff => window.drawParts([diff, '[INFO] ready\n--- progress\n+++ next', '{"n": 2}\n{"n": 3}', '[{"n": 12'].map((output, i) => ({
+		toolName: 'terminal', args: { command: 'sample' }, toolCallId: String(i), result: { output }
+	}))), diff)
+	await page.locator('[data-hl-tool=terminal]').click()
+	const output = page.locator('.hl-output')
+	await page.locator('.hl-toggle').first().click()
+	assert.equal(await output.textContent(), diff)
+	assert.equal(await output.locator('.hl-plus').last().textContent(), '+new')
+	await page.locator('.hl-toggle').nth(1).click()
+	assert.equal(await output.textContent(), '[INFO] ready\n--- progress\n+++ next')
+	for (const index of [2, 3]) {
+		await page.locator('.hl-toggle').nth(index).click()
+		assert.match(await output.textContent(), /^```json\n/)
+	}
+})
+
 test('Web Extract lists one expandable row per call with its requested URLs together', async t => {
 	const page = await fixture(t, 'reduce')
 	const urls = ['https://example.org/a?x=1&y=2', 'https://example.org/b']

@@ -972,6 +972,7 @@ function liveToolBatches() {
 // Keep call counts independent of writes: a failed patch is still work, and one patch can touch many files.
 function ledgerObject(value) {
 	if (typeof value === 'string') {
+		if (!/^\s*\{/.test(value)) return {}
 		try { value = JSON.parse(value) } catch { return {} }
 	}
 	return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -1358,6 +1359,7 @@ function toolFamily(name) {
 const familyNames = { slack: 'Slack', hindsight: 'Hindsight', elk: 'Elastic', myvitibot: 'VitiBot', kanban: 'Kanban', discord: 'Discord' }
 
 function actionName(name) {
+	if (name === 'mcp__slack__slack_send_message_draft') return 'Draft message'
 	const action = name.split('__').at(-1).replace(/^(hindsight|slack|kanban)_/, '').replaceAll('_', ' ')
 	return action.charAt(0).toUpperCase() + action.slice(1)
 }
@@ -1420,7 +1422,46 @@ const ledgerLabels = new Set(['skill_view', 'tool_describe', 'focus_pane', 'clos
 const isStrip = name => ledgerStrips.has(name) || /__(?:read_resource|slack_read_(?:file|canvas|list|user_profile))$/.test(name)
 const isLabel = name => ledgerLabels.has(name) || name.endsWith('__slack_add_reaction')
 
+const operationsOf = args => Array.isArray(args.operations) ? args.operations : [args]
+const summary = (...fields) => fields.filter(Boolean).join(' · ')
+const terms = (value, separator = ', ') => Array.isArray(value) ? value.join(separator) : typeof value === 'string' ? value : ''
+const serviceRequest = name => /^mcp__(elk|myvitibot)__(get|post)$/.test(name)
+
+// Render only the selected request fields. Headers, opaque cursors and interactive input belong in Raw.
+function parameterJSON(value, indent) {
+	return JSON.stringify(value, (key, item) => /password|passwd|secret|token|api[_-]?key|authorization|cookie|credential/i.test(key) ? '[hidden]' : item, indent)
+}
+
+function slackTime(value) {
+	if (!/^\d{10}(\.\d+)?$/.test(value)) return value
+	return new Date(Number(value) * 1000).toISOString().replace('T', ' ').replace('.000Z', 'Z')
+}
+
+function slackPreview(args) {
+	const thread = args.thread_ts || args.message_ts
+	const from = args.oldest || args.after, to = args.latest || args.before
+	return summary(terms(args.keywords, ' '), args.filters, args.natural_language_query,
+		args.channel_id, thread && `thread ${thread}`, args.reply_broadcast && 'broadcast',
+		from && `from ${slackTime(from)}`, to && `to ${slackTime(to)}`, args.post_at && `at ${slackTime(args.post_at)}`,
+		args.title, args.filename, args.file_id, terms(args.file_ids), args.channel_name, args.user_id, terms(args.user_ids),
+		args.canvas_id, args.list_id || args.list_title, args.name_prefix, args.types, args.channel_types, args.content_types, args.cursor && 'next page')
+}
+
+function sessionPreview(args) {
+	const session = [args.profile, args.session_id].filter(Boolean).join('/')
+	const anchor = args.session_id && args.around_message_id != null
+	return summary(session, anchor ? `message ${args.around_message_id} ±${args.window ?? 5}` : args.query || (!args.session_id && 'Recent sessions'),
+		args.role_filter, args.after && `after ${args.after}`, args.before && `before ${args.before}`, args.limit && `limit ${args.limit}`)
+}
+
 function callPreview({ name, args, edits, failed }) {
+	if (name === 'terminal' && args.device === 'user') return summary('Your computer', args.command)
+	if (name === 'session_search') return sessionPreview(args)
+	if (name.startsWith('mcp__slack__slack_')) return slackPreview(args) || ledgerText(args.query) || actionName(name)
+	if (serviceRequest(name)) return summary(args.operationId, args.path && parameterJSON(args.path), args.routeVariant) || actionName(name)
+	if (/^mcp__(elk|myvitibot)__search_operations$/.test(name)) return terms(args.terms) || 'All operations'
+	if (name === 'memory') return summary(args.target, operationsOf(args).map(op => op?.action).filter(Boolean).join(', ')) || name
+	if (name === 'hindsight_retain' && typeof args.content === 'string' && args.content.trim()) return args.content
 	if (name === 'process_manage') return [args.action, args.session_id].filter(Boolean).join(' ')
 	if (name === 'read_file') return [args.path, args.offset && `from ${args.offset}`, args.limit && `${args.limit} lines`].filter(Boolean).join(' · ')
 	if (name === 'search_files') return [args.pattern, args.path, args.file_glob].filter(Boolean).join(' · ')
@@ -1434,22 +1475,64 @@ function callPreview({ name, args, edits, failed }) {
 	}
 	if (name === 'browser_vault') return args.action || name
 	if (name === 'patch' || name === 'write_file') return edits.length > 1 ? `${edits.length} files` : leaf(edits[0]?.path || args.path || (failed ? 'Failed' : name))
-	if (name === 'skill_manage') return args.operations?.map?.(op => `${op.action} ${op.name}`).join(', ') || name
+	if (name === 'skill_manage') return operationsOf(args).filter(op => op?.action).map(op => `${op.action} ${op.name || args.name || ''}`.trim()).join(', ') || name
 	if (name === 'execute_code' || name === 'browser_exec') return args.code?.split?.('\n')[0] || name
 	return ledgerText(args.command ?? args.query ?? args.queries ?? args.names ?? args.name ?? args.question ?? args.prompt ?? args.operationId ?? args.action ?? args.path ?? args.urls ?? args.tasks?.[0]?.goal ?? args.text ?? args.task_id ?? args.uri ?? name)
 }
 
 function fileLanguage(path = '') {
 	const ext = String(path).split('.').pop().toLowerCase()
+	if (ext === 'md' || ext === 'markdown') return 'md'
+	if (ext === 'jsonl' || ext === 'ndjson') return 'json'
+	if (['j2', 'jinja', 'jinja2'].includes(ext)) return 'jinja'
 	return ({ js: 'javascript', cjs: 'javascript', mjs: 'javascript', ts: 'typescript', py: 'python', sh: 'bash', yml: 'yaml', rs: 'rust', h: 'c', hpp: 'cpp', cc: 'cpp', cs: 'csharp', ps1: 'powershell', rb: 'ruby' })[ext] || (/^(tsx|jsx|yaml|json|css|html|sql|cpp|c|java|go|toml|xml|lua|php|vue|swift|diff|dockerfile)$/.test(ext) ? ext : '')
 }
 
-// Only the Desktop renderer parses Markdown or tokenizes code. Foreign results must not launch directives or resolve local media.
+// Desktop treats Jinja as plain text. Color template spans without interpreting the surrounding document as markup.
+function templateSource(text) {
+	const parts = []
+	let start = 0
+	for (const match of text.matchAll(/\{\{|\{%|\{#/g)) {
+		if (match.index < start) continue
+		const close = { '{{': '}}', '{%': '%}', '{#': '#}' }[match[0]]
+		const end = text.indexOf(close, match.index + 2)
+		if (end < 0) break
+		const className = match[0] === '{#' ? 'hl-comment' : match[0] === '{%' ? 'hl-patch-header' : 'hl-expression'
+		parts.push(text.slice(start, match.index), jsx('span', { className, children: text.slice(match.index, end + 2) }, match.index))
+		start = end + 2
+	}
+	return jsx('pre', { children: [...parts, text.slice(start)] })
+}
+
+// Desktop strips reasoning tags before protecting fences, and can unwrap Markdown lists. Color literal tokens in place, never rewriting the payload.
+function literalSource(text, language) {
+	const tokens = language === 'md'
+		? /^[ 	]*(?:#{1,6}(?=\s)|[-+*>](?=\s)|\d+[.)](?=\s))|`+|\*\*|__|~~/gm
+		: /"(?:[^"\\\r\n]|\\.)*"?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
+	const parts = []
+	let start = 0
+	for (const { 0: token, index } of text.matchAll(tokens)) {
+		// Keep the remainder literal on dense numeric arrays instead of creating tens of thousands of spans.
+		if (parts.length >= 4096) break
+		const end = index + token.length
+		const string = token.startsWith('"')
+		const className = language === 'md' || (string && text[end] === ':') ? 'hl-patch-header' : string ? 'hl-expression' : 'hl-value'
+		parts.push(text.slice(start, index), jsx('span', { className, children: token }, index))
+		start = end
+	}
+	parts.push(text.slice(start))
+	return jsx('pre', { className: 'hl-literal', children: parts })
+}
+
+// 'md' is literal file source; only 'markdown' is prose. Foreign results must not launch directives or resolve local media.
 function richText(text, language) {
 	if (!text) return null
 	if (!sdk.MessageTextContent || !language || text.length > 100000) return jsx('pre', { children: text })
+	if (language === 'md' || (language === 'json' && /^\s*<untrusted_tool_result\b/.test(text))) return literalSource(text, language)
+	if (language === 'console-diff') return jsx(PatchPreview, { text })
+	if (language === 'jinja') return templateSource(text)
 	if (language !== 'markdown') {
-		const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/^\s*(`+)/gm)].map(match => match[1].length + 1)))
+		const fence = '`'.repeat(Math.max(3, ...[...text.matchAll(/^[ 	]*(`+)/gm)].map(match => match[1].length + 1)))
 		text = `${fence}${language}\n${text}\n${fence}`
 	}
 	return jsx(sdk.MessageTextContent, { text, media: false, previewOnly: true })
@@ -1490,18 +1573,113 @@ function imageCaption({ name, args, result }, output) {
 	return text
 }
 
+// One code block per file, not one renderer per match. Keep the original line numbers out of the lexer.
+function sourceRows(numbers, lines, language) {
+	return jsxs('div', { className: 'hl-source', children: [
+		jsx('pre', { className: 'hl-lines', children: numbers.join('\n') }),
+		jsx('div', { children: richText(lines.join('\n'), language) })
+	] })
+}
+
+function searchResults(result) {
+	// Each file mounts an independent Desktop renderer. Short matches across many paths can cost more than a single large file.
+	const maxGroups = 32
+	const groups = []
+	function add(path, line, content) {
+		if (groups.at(-1)?.path !== path) groups.push({ path, numbers: [], lines: [] })
+		const group = groups.at(-1)
+		group.numbers.push(line)
+		group.lines.push(content)
+	}
+	if (typeof result.matches_text === 'string') {
+		if (result.matches_text.length > 100000) return null
+		let path, pending = false
+		for (const row of result.matches_text.replace(/\r?\n$/, '').split(/\r?\n/)) {
+			const match = /^  (\d+): (.*)$/.exec(row)
+			if (match && path) {
+				add(path, match[1], match[2])
+				pending = false
+			} else {
+				if (!row || pending || match || groups.length >= maxGroups) return null
+				path = row
+				pending = true
+			}
+		}
+		if (pending) return null
+	} else if (Array.isArray(result.matches)) {
+		for (const hit of result.matches) {
+			if (typeof hit?.path !== 'string' || !Number.isInteger(hit.line) || typeof hit.content !== 'string' || hit.content.includes('\n')) return null
+			if (groups.length >= maxGroups && groups.at(-1).path !== hit.path) return null
+			add(hit.path, hit.line, hit.content)
+		}
+	}
+	if (!groups.length) return null
+	return jsxs('div', { children: [
+		groups.map(({ path, numbers, lines }, i) => jsxs('div', { children: [
+			jsx('div', { className: 'hl-path', children: path }), sourceRows(numbers, lines, fileLanguage(path))
+		] }, i)),
+		richText([result.warning, result.limit_reason, result.error].filter(Boolean).map(ledgerText).join('\n'))
+	] })
+}
+
+function filePreview(text, path) {
+	const lang = fileLanguage(path)
+	if (!lang || text.length > 100000) return richText(text)
+	if (!['md', 'jinja', 'json'].includes(lang)) return richText(text, lang)
+	const rows = text.replace(/\r?\n$/, '').split(/\r?\n/).map(line => /^(\d+)\|(.*)$/.exec(line))
+	if (!rows.every(Boolean)) return richText(text, lang === 'md' ? 'markdown' : lang)
+	const lines = rows.map(row => row[2])
+	if (lang !== 'md') return sourceRows(rows.map(row => row[1]), lines, lang)
+	// Markdown paragraphs, tables and fences span lines. Keep their source mapping available without inserting numbers into the prose.
+	const range = rows.length === 1 ? `Line ${rows[0][1]}` : `Lines ${rows[0][1]}–${rows.at(-1)[1]}`
+	return jsxs('div', { children: [
+		jsxs('details', { children: [jsx('summary', { children: `${range} · numbered source` }), jsx('pre', { children: text })] }),
+		richText(lines.join('\n'), 'markdown')
+	] })
+}
+
+function skillPreview(text, path) {
+	if (path && fileLanguage(path) !== 'md') return richText(text, fileLanguage(path))
+	const front = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(text)?.[0] || ''
+	return jsxs('div', { children: [richText(front, 'yaml'), richText(text.slice(front.length), 'markdown')] })
+}
+
+function archivedSkill(text, path) {
+	const marker = /^Preview \(first [\d,]+ chars\):\r?\n/m.exec(text)
+	if (!marker) return richText(text)
+	const archive = /^Full output saved to: (.+)$/m.exec(text)?.[1]
+	const preview = text.slice(marker.index + marker[0].length).replace(/\r?\n<\/persisted-output>\s*$/, '')
+	const body = preview.replace(/^<tool-result-metadata>\r?\n[\s\S]*?\r?\n<\/tool-result-metadata>\r?\n\r?\n/, '')
+	return jsxs('div', { children: [
+		jsx('div', { className: 'hl-path', children: summary('Archived · preview only', archive) }),
+		body.startsWith('<tool-result-metadata>') ? richText(body, 'json') : skillPreview(body, path)
+	] })
+}
+
+// These are display hints, not validation. Saved external results include a warning, and live JSON can stop mid-token.
+function outputLanguage(text) {
+	if (/^\s*<untrusted_tool_result\b/.test(text) || /^\s*(?:\{\s*["}]|\[\s*(?:[\[\]{"\d-]|true\b|false\b|null\b))/.test(text)) return 'json'
+	if (/^--- [^\n]+\n\+\+\+ [^\n]+\n@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m.test(text)) return 'console-diff'
+	return ''
+}
+
 function ledgerResult(call, edit) {
 	if (edit?.diff) return richText(edit.diff, 'diff')
 	const { name, args, part, result } = call
 	if (part.result === undefined && !result.error && !result.inline_diff && !result.diff) return part.interrupted ? 'Interrupted' : part.completedAt ? 'No output recorded' : 'Waiting for output…'
-	if (name === 'skill_view' && typeof result.content === 'string') {
-		const front = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(result.content)?.[0] || ''
-		return jsxs('div', { children: [richText(front, 'yaml'), richText(result.content.slice(front.length), 'markdown')] })
+	if (name === 'memory' && !call.failed && result.success === true && !result.staged && typeof result.message === 'string' && result.message) {
+		return jsx('pre', { children: summary(result.message, result.usage) })
+	}
+	if (name === 'skill_view' && typeof result.content === 'string') return skillPreview(result.content, args.file_path || result.file)
+	if (name === 'search_files') {
+		const matches = searchResults(result)
+		if (matches) return matches
 	}
 	if (name === 'process_manage' && 'output_preview' in result) {
+		const preview = ledgerText(result.output_preview || result.output || result.error || 'No output recorded')
 		return jsxs('div', { children: [
 			jsx('div', { children: [result.status, result.pid && `PID ${result.pid}`, result.uptime_seconds != null && `${result.uptime_seconds}s`].filter(Boolean).join(' · ') }),
-			jsx('pre', { children: result.output_preview || result.output || result.error || 'No output recorded' }),
+			richText(preview, outputLanguage(preview)),
 			richText(result.command, 'bash')
 		] })
 	}
@@ -1516,17 +1694,14 @@ function ledgerResult(call, edit) {
 		const text = imageCaption(call, output)
 		return jsxs('div', { children: [image, text && jsx('pre', { children: text })] })
 	}
-	let lang = ''
-	if (result.diff || result.inline_diff) lang = 'diff'
-	else if (name === 'read_file') lang = fileLanguage(args.path)
-	else if (['hindsight_reflect', 'hindsight_recall', 'web_search'].includes(name)) lang = 'markdown'
-	// Reuse the parsed envelope. Both saved and live previews can end mid-string.
-	else if (name === 'web_extract' && (Array.isArray(result.results) || part.resultTruncated || result.truncated)) lang = 'json'
-	else if (typeof output === 'object') lang = 'json'
-	else if (typeof output === 'string' && /^[\s]*[\[{]/.test(output)) {
-		try { JSON.parse(output); lang = 'json' } catch { /* Mixed logs stay plain. */ }
-	}
-	return richText(ledgerText(output) || 'No output', lang)
+	const text = ledgerText(output) || 'No output'
+	if (result.diff || result.inline_diff) return richText(text, 'diff')
+	if (name === 'read_file' && !call.failed && typeof output === 'string') return filePreview(text, args.path)
+	if (name === 'skill_view' && text.startsWith('<persisted-output>')) return archivedSkill(text, args.file_path)
+	if (name === 'web_extract' && !result.error) return richText(text, 'json')
+	if (typeof output === 'object') return richText(text, 'json')
+	if (name === 'hindsight_reflect' || name === 'hindsight_recall') return richText(text, 'markdown')
+	return richText(text, outputLanguage(text) || (name === 'web_search' ? 'markdown' : ''))
 }
 
 function canAnimate(node) {
@@ -1721,16 +1896,112 @@ function SavedCallDetails({ item, ...props }) {
 	] })
 }
 
+// A replacement request isn't a file hunk. Keep shared context once and never use these lines for file totals.
+function replacementPreview(before, after) {
+	const oldLines = before ? before.split(/\r?\n/) : []
+	const newLines = after ? after.split(/\r?\n/) : []
+	const shared = Math.min(oldLines.length, newLines.length)
+	let start = 0, end = 0
+	while (start < shared && oldLines[start] === newLines[start]) start++
+	while (end < shared - start && oldLines.at(-1 - end) === newLines.at(-1 - end)) end++
+	return [
+		...oldLines.slice(0, start).map(line => ' ' + line),
+		...oldLines.slice(start, oldLines.length - end).map(line => '-' + line),
+		...newLines.slice(start, newLines.length - end).map(line => '+' + line),
+		...oldLines.slice(oldLines.length - end).map(line => ' ' + line)
+	].join('\n')
+}
+
+function changeBlock(label, content, index) {
+	return jsxs('div', { children: [jsx('div', { className: 'hl-patch-header', children: label }), content] }, index)
+}
+
+function requestedPatch(op, path, index) {
+	if (typeof op.old_string !== 'string' || typeof op.new_string !== 'string') return null
+	return changeBlock(summary('Requested patch', path, op.replace_all && 'replace all'), jsx(PatchPreview, { text: replacementPreview(op.old_string, op.new_string) }), index)
+}
+
+function skillInput(args) {
+	return operationsOf(args).map((op, index) => {
+		if (typeof op?.action !== 'string') return null
+		const file = op.action === 'delete' ? null : op.file_path || 'SKILL.md'
+		const path = [op.category, op.name || args.name, file].filter(Boolean).join('/')
+		if (op.action === 'patch' && !op.content) return requestedPatch(op, path, index)
+		const text = op.action === 'write_file' ? op.file_content : op.content
+		const action = op.action === 'patch' ? 'rewrite' : op.action.replaceAll('_', ' ')
+		return changeBlock(summary(`Requested ${action}`, path), typeof text === 'string' && jsx('pre', { children: text }), index)
+	})
+}
+
+function memoryInput({ args, result, failed }) {
+	// The receipt indexes full entries by operation number (including intervening adds), not patch number.
+	const recorded = !failed && result.success === true && !result.staged ? result : {}
+	const batch = Array.isArray(args.operations)
+	return operationsOf(args).map((op, index) => {
+		if (!['add', 'patch', 'replace', 'remove'].includes(op?.action)) return null
+		const id = index + 1
+		let before = op.action === 'add' ? '' : op.old_text
+		let after = op.action === 'remove' ? '' : op.content ?? op.new_text
+		let label = `Requested ${op.action}`
+		if (op.action === 'patch') {
+			const old = batch ? recorded.patched_entries?.[id] : recorded.patched_entry_before
+			const next = batch ? recorded.patched_entries_after?.[id] : recorded.patched_entry_after
+			if (typeof old === 'string' && typeof next === 'string') {
+				before = old
+				after = next
+				label = 'Recorded patch'
+			}
+		} else if (op.action === 'replace' || op.action === 'remove') {
+			// A legacy whole-entry selector can be only a fragment of the entry.
+			const old = batch ? recorded[`${op.action}d_entries`]?.[id] : recorded[`${op.action}d_entry`]
+			if (typeof old === 'string') {
+				before = old
+				if (op.action === 'remove') label = 'Recorded removal'
+			} else label += ' · matching text'
+		}
+		if (typeof before !== 'string' || typeof after !== 'string') return null
+		return changeBlock(label, jsx(PatchPreview, { text: replacementPreview(before, after) }), index)
+	})
+}
+
+const LedgerInput = memo(function LedgerInput({ call }) {
+	const { name, args, result } = call
+	if (name === 'memory') return memoryInput(call)
+	if (name === 'terminal') {
+		const context = summary(args.workdir, result.session_id || (args.background && 'Background'), result.pid && `PID ${result.pid}`)
+		return context && jsx('pre', { className: 'hl-patch-header', children: context })
+	}
+	if (name.startsWith('mcp__slack__slack_')) {
+		const text = args.message ?? args.initial_comment
+		return typeof text === 'string' && jsx('pre', { children: text })
+	}
+	if (serviceRequest(name)) {
+		const { path, query, body, bodyEncoding } = args
+		const json = parameterJSON({ path, query, body: bodyEncoding === 'base64' ? '[binary data]' : body }, 2)
+		return json !== '{}' && richText(json, 'json')
+	}
+	if (result.diff || result.inline_diff) {
+		// A completed write may have a diff but no other native way to inspect the submitted Markdown.
+		if (name === 'write_file' && fileLanguage(args.path) === 'md' && typeof args.content === 'string') {
+			return jsxs('details', { children: [jsx('summary', { children: 'Markdown source' }), richText(args.content, 'md')] })
+		}
+		return null
+	}
+	if (name === 'skill_manage') return skillInput(args)
+	if (name === 'patch') return typeof args.patch === 'string' ? jsx(PatchPreview, { text: args.patch }) : requestedPatch(args, args.path)
+	const input = args.code ?? args.patch ?? args.content
+	if (isStrip(name) && typeof input === 'string') return richText(input, name === 'write_file' ? fileLanguage(args.path) : 'python')
+	return null
+})
+
 const CallDetails = memo(function CallDetails({ call, edit, showOriginal }) {
 	const [raw, setRaw] = useState(false)
-	const { name, args, part } = call
-	const input = args.code ?? args.patch ?? args.content
-	const language = name === 'write_file' ? fileLanguage(args.path) : 'python'
+	const { part } = call
 	return jsxs('div', { className: 'hl-details', children: [
 		jsx('div', { className: 'hl-body', children: raw
 			? jsx('pre', { children: ledgerText({ args: part.args, result: part.result, metadata: part.toolResultMetadata }) })
 			: jsxs('div', { children: [
-				isStrip(name) && !call.result.diff && !call.result.inline_diff && typeof input === 'string' && (name === 'patch' ? jsx(PatchPreview, { text: input }) : richText(input, language)),
+				jsx(LedgerInput, { call }),
 				jsx('div', { className: 'hl-output', children: ledgerResult(call, edit) }),
 				(call.result.truncated || call.result.stdout_truncated) && jsx('div', { children: 'Truncated by the tool' })
 			] }) }),
@@ -1755,8 +2026,11 @@ function LedgerPreview({ call, text, open, observer }) {
 		observer.observe(node)
 		return () => observer.unobserve(node)
 	}, [observer, open, text])
-	const lang = call.args.device === 'user' && /^powershell/i.test(text) ? 'powershell' : 'bash'
-	return jsx('div', { className: 'hl-preview', ref, children: call.name === 'terminal' && open ? richText(text, lang) : text })
+	const user = call.args.device === 'user'
+	const command = call.args.command ?? text
+	return jsx('div', { className: 'hl-preview', ref, children: call.name === 'terminal' && open
+		? jsxs('div', { children: [user && 'Your computer', richText(command, user && /^powershell/i.test(command) ? 'powershell' : 'bash')] })
+		: text })
 }
 
 function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
@@ -2272,6 +2546,15 @@ ${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: n
 .hl-output [data-slot="aui_markdown-image"] > span { position: relative; height: auto; max-width: min(100%, var(--image-preview-max-width)) }
 .hl-output [data-slot="aui_zoomable-image"] img { max-height: calc(var(--hl-height) - 1rem) }
 .hl-output { padding-inline-start: .5rem; border-inline-start: 1px solid var(--ui-stroke-tertiary, currentColor) }
+.hl-path { color: var(--ui-accent, var(--ui-text-primary)); font-weight: 500 }
+.hl-body summary { cursor: pointer; color: var(--ui-text-secondary) }
+.hl-source { display: grid; grid-template-columns: minmax(4ch, max-content) minmax(0, 1fr); column-gap: .7em }
+.hl-source > div { overflow-x: auto; scrollbar-width: thin }
+.hl-lines { text-align: right; color: var(--hl-ink); border-inline-end: 1px solid var(--ui-stroke-tertiary); padding-inline-end: .6em; user-select: none }
+[data-hermes-ledger] .hl-source pre { white-space: pre !important; line-height: var(--hl-line) }
+.hl-expression { color: var(--ui-green, #37ad79) }
+.hl-value { color: var(--ui-orange, #ef993f) }
+.hl-comment { opacity: .7; font-style: italic }
 .hl-body pre, .hl-preview pre { white-space: pre-wrap !important; min-width: 0 !important; overflow-wrap: anywhere; font: inherit; font-family: var(--font-mono, monospace); margin: 0; tab-size: 2 }
 [data-hermes-ledger] .aui-md { font-size: inherit; line-height: inherit; margin: 0; padding: 0 }
 [data-hermes-ledger] .aui-md :is(p,ul,ol,li,blockquote) { font-size: inherit; line-height: inherit; margin-block: 0 .25em }
@@ -3519,7 +3802,7 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, tool activity ledgers and foldable trees, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.17.1',
+	version: '0.17.2',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences
