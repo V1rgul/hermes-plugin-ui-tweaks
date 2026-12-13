@@ -180,6 +180,58 @@ test('an edits-only run has no duplicate counter or empty tool column', async t 
 	assert.match(await page.locator('.hl-output').textContent(), /-old\n\+new/)
 })
 
+test('a live ledger follows narration at the response gap without losing the previous message actions', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.addStyleTag({ content: `
+		[data-slot="aui_response-group"] { display: flex; flex-direction: column; gap: 4px }
+		[data-slot="aui_assistant-message-root"] { display: flex; flex-direction: column; overflow: hidden }
+		[data-slot="aui_msg-footer"] { min-height: 24px }
+		[data-slot="aui_msg-actions"] { height: 30px; opacity: 0 }
+		[data-response-hover] [data-slot="aui_msg-actions"] { opacity: 1 }
+	` })
+	await page.evaluate(() => {
+		const content = document.querySelector('main')
+		content.insertAdjacentHTML('beforebegin', `
+			<div data-slot="aui_response-group">
+				<div data-slot="aui_assistant-message-root">
+					<div data-slot="aui_assistant-message-content"><div class="aui-md">Checking the files.</div></div>
+					<div class="min-h-6" data-slot="aui_msg-footer"><div data-slot="aui_msg-actions"><button>Copy</button></div></div>
+				</div>
+				<div data-slot="aui_assistant-message-root"><span hidden data-slot="aui_message-streaming-marker" data-message-streaming="true"></span></div>
+			</div>`)
+		const marker = document.querySelector('[data-slot="aui_message-streaming-marker"]')
+		marker.before(content)
+		window.draw(2)
+	})
+	const ledger = page.locator('.hl-main')
+	await ledger.waitFor()
+	const geometry = () => page.evaluate(() => {
+		const box = selector => document.querySelector(selector).getBoundingClientRect()
+		const prose = box('.aui-md'), tools = box('main'), footer = box('[data-slot="aui_msg-footer"]')
+		const gap = parseFloat(getComputedStyle(document.querySelector('[data-slot="aui_response-group"]')).rowGap)
+		return { compact: tools.top === prose.bottom + gap, after: footer.top >= tools.bottom, native: footer.top === prose.bottom && tools.top === footer.bottom + gap }
+	})
+	assert.equal((await geometry()).compact, true)
+	// After an earlier batch, Desktop also emits the message timestamp immediately before this footer.
+	await page.locator('[data-slot="aui_msg-footer"]').evaluate(node => {
+		node.insertAdjacentHTML('beforebegin', '<span data-slot="timeline-timestamp">12:34</span>')
+		node.setAttribute('data-response-hover', '')
+	})
+	assert.equal((await geometry()).compact, true)
+	await page.locator('[data-slot="timeline-timestamp"]').evaluate(node => {
+		if (node.getBoundingClientRect().top < document.querySelector('main').getBoundingClientRect().bottom) throw Error('Timestamp must follow the ledger')
+	})
+	await ledger.getByRole('button').click()
+	assert.equal((await geometry()).after, true)
+	await page.getByRole('button', { name: 'Copy' }).click({ trial: true })
+	await page.locator('[data-slot="timeline-timestamp"]').evaluate(node => node.remove())
+	await page.locator('[data-slot="aui_message-streaming-marker"]').evaluate(node => node.removeAttribute('data-message-streaming'))
+	assert.equal((await geometry()).native, true)
+	await page.locator('[data-slot="aui_message-streaming-marker"]').evaluate(node => node.dataset.messageStreaming = 'true')
+	await page.evaluate(() => window.disposePlugin())
+	assert.equal((await geometry()).native, true)
+})
+
 test('clock ticks skip ledger discovery; a completion updates the open call without re-covering its neighbours', async t => {
 	const page = await fixture(t, 'reduce')
 	await page.evaluate(countSearches)

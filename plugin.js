@@ -1703,7 +1703,14 @@ function installLedgers(ctx, doc, getPreferences) {
 	}
 }
 
+// Desktop keeps the hover toolbar on the last narration while the next bubble streams tools. Let that toolbar follow the live ledger in the same flex column without moving React's nodes.
+const liveLedgerTail = '[data-slot="aui_assistant-message-root"]:last-child'
+const beforeLiveLedger = `[data-slot="aui_response-group"] > [data-slot="aui_assistant-message-root"]` +
+	`:has(> [data-slot="aui_msg-footer"]):not(:has(> [data-slot="aui_work-folded-message"]))` +
+	`:has(+ ${liveLedgerTail} > ${streamingMarker}):has(+ ${liveLedgerTail} > ${scope} > [data-hermes-ledger]:first-child > .hl-ledger)`
 const ledgerStyles = `
+${beforeLiveLedger} { display: contents }
+${beforeLiveLedger} > :is(${stamp}, [data-slot="aui_msg-footer"]) { order: 1 }
 ${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: none !important }
 [data-hermes-ledger] {
 	--hl-line: max(1rem, calc(var(--hermes-ui-tweaks-line-height, 18px) * 8 / 9));
@@ -2967,7 +2974,7 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, tool activity ledgers and foldable trees, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.16.0',
+	version: '0.16.1',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences
