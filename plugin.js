@@ -957,7 +957,8 @@ export function ledgerCall(part) {
 		result.inline_diff = result.inline_diff.replace(/\x1b\[[\d;]*m/g, '').replace(/^(a\/.+|\/dev\/null) → (b\/.+|\/dev\/null)$/gm, '--- $1\n+++ $2')
 	}
 	const failed = !!(part.isError || part.interrupted || result.success === false || result.error)
-	return { id: part.toolCallId, name, args, result, part, failed, edits: ledgerEdits(name, args, result, failed) }
+	const image = failed ? null : ledgerImage(name, args, result)
+	return { id: part.toolCallId, name, args, result, part, failed, image, edits: ledgerEdits(name, args, result, failed) }
 }
 
 export function ledgerSummary(calls) {
@@ -1247,6 +1248,36 @@ function richText(text, language) {
 	return jsx(sdk.MessageTextContent, { text, media: false, previewOnly: true })
 }
 
+// Only image tools supply a preview. Keep the destination inside a single link, even for paths containing spaces or parentheses.
+function ledgerImage(name, args, result) {
+	const source = name === 'vision_analyze' ? args.image_url || result.image_url || result.image_path
+		: name === 'browser_exec' ? result.screenshot_path : null
+	if (typeof source !== 'string') return null
+	const path = source.trim()
+	if (/^data:image\//i.test(path)) return path
+	if (/[<>\x00-\x1f]/.test(path) || !/\.(?:png|jpe?g|gif|webp|bmp|svg)(?:[?#].*)?$/i.test(path)) return null
+	return /^(?:https?:\/\/|\/(?![/\\]|%2f|%5c)|~\/|[a-z]:[\\/]|file:\/\/\/[^/\\])/i.test(path) ? path : null
+}
+
+function imageCaption({ name, args, result }, output) {
+	if (result.already_in_context) return ''
+	// Live results can still carry image bytes. The gateway may cut the JSON inside the image, after the complete text part.
+	if (result._multimodal && Array.isArray(result.content)) {
+		output = result.content.filter(part => part?.type === 'text').map(part => part.text).join('\n')
+	} else if (result.truncated && /^\s*\{\s*"_multimodal"\s*:\s*true/.test(result.output)) {
+		const text = /"text"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(result.output)?.[1]
+		if (!text) return ''
+		try { output = JSON.parse(text) } catch { return '' }
+	}
+	const text = ledgerText(output).replace(/(?:^|\n)\[screenshot\]\s*$/, '')
+	if (name === 'vision_analyze' && /^Image (?:loaded into your context|attached natively for the main model)/.test(text)) {
+		// The echoed question can contain its own “Note:” lines before the tool's crop or scale note.
+		const receipt = typeof args.question === 'string' ? text.replace(`Question: ${args.question.trim()}`, '') : text
+		return receipt.match(/^Note: .+$/m)?.[0] || ''
+	}
+	return text
+}
+
 function ledgerResult(call, edit) {
 	if (edit?.diff) return richText(edit.diff, 'diff')
 	const { name, args, part, result } = call
@@ -1264,10 +1295,19 @@ function ledgerResult(call, edit) {
 	}
 	const value = result.diff || result.inline_diff || (result.result ?? part.result)
 	const output = result.output != null ? [result.output, result.error].filter(Boolean).map(ledgerText).join('\n') : result.content ?? result.matches_text ?? result.analysis ?? result.error ?? value
+	if (call.image) {
+		// The SDK exposes Desktop's gateway-aware, zoomable viewer through MessageTextContent. Only the image goes through it, never the instructions or response.
+		// Use Desktop's encoded file link so its citation cleanup cannot change chart[1].png into chart.png.
+		const link = /^https?:/i.test(call.image) ? `![Tool image](<${call.image}>)`
+			: `[Tool image](#media-image:${encodeURIComponent(call.image).replace(/~/g, '%7E').replace(/\(/g, '%28').replace(/\)/g, '%29')})`
+		const image = jsx(sdk.MessageTextContent, { text: link, media: false })
+		const text = imageCaption(call, output)
+		return jsxs('div', { children: [image, text && jsx('pre', { children: text })] })
+	}
 	let lang = ''
 	if (result.diff || result.inline_diff) lang = 'diff'
 	else if (name === 'read_file') lang = fileLanguage(args.path)
-	else if (['hindsight_reflect', 'hindsight_recall', 'web_extract', 'web_search', 'vision_analyze'].includes(name)) lang = 'markdown'
+	else if (['hindsight_reflect', 'hindsight_recall', 'web_extract', 'web_search'].includes(name)) lang = 'markdown'
 	else if (typeof output === 'object') lang = 'json'
 	else if (typeof output === 'string' && /^[\s]*[\[{]/.test(output)) {
 		try { JSON.parse(output); lang = 'json' } catch { /* Mixed logs stay plain. */ }
@@ -1688,6 +1728,8 @@ function installLedgers(ctx, doc, getPreferences) {
 				call = ledgerCall(part)
 				cache.set(row, call)
 			}
+			// Desktop's own rows can display data URLs (blocked in message text) and have the correct session context for split tiles, unlike the title-bar portal.
+			if (call.image && (/^data:/i.test(call.image) || content.closest('[data-chat-surface]')?.dataset.sessionAnchor !== 'workspace')) return null
 			calls.push(call)
 		}
 		const start = blocks.values().next().value
@@ -1916,8 +1958,12 @@ ${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: n
 .hl-details { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 4px; padding: 1px 0 3px; font-size: var(--hermes-ui-tweaks-tool-font-size); line-height: var(--hermes-ui-tweaks-line-height) }
 .hl-line + .hl-fold .hl-details { margin-inline-start: 5ch }
 .hl-actions { display: flex; flex-direction: row; align-items: start; font-size: .9em }
-.hl-body { min-width: 0; max-height: min(15rem, 70vh); overflow: auto; scrollbar-width: thin }
-.hl-ledger:not([data-tall]) .hl-body { max-height: 5rem }
+.hl-body { --hl-height: min(15rem, 70vh); min-width: 0; max-height: var(--hl-height); overflow: auto; scrollbar-width: thin }
+.hl-ledger:not([data-tall]) .hl-body { --hl-height: 5rem }
+/* Desktop keeps its initial 4:3 placeholder until remount. Let the loading label and then the thumbnail size the Ledger row instead. */
+.hl-output [data-slot="aui_markdown-image"] { display: contents }
+.hl-output [data-slot="aui_markdown-image"] > span { position: relative; height: auto; max-width: min(100%, var(--image-preview-max-width)) }
+.hl-output [data-slot="aui_zoomable-image"] img { max-height: calc(var(--hl-height) - 1rem) }
 .hl-output { padding-inline-start: .5rem; border-inline-start: 1px solid var(--ui-stroke-tertiary, currentColor) }
 .hl-body pre, .hl-preview pre { white-space: pre-wrap !important; min-width: 0 !important; overflow-wrap: anywhere; font: inherit; font-family: var(--font-mono, monospace); margin: 0; tab-size: 2 }
 [data-hermes-ledger] .aui-md { font-size: inherit; line-height: inherit; margin: 0; padding: 0 }
@@ -3102,7 +3148,7 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, tool activity ledgers and foldable trees, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.16.2',
+	version: '0.16.3',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences

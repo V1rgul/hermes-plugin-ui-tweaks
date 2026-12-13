@@ -3,6 +3,7 @@
 Run inside the isolated container only. Repeating the seed preserves existing test sessions;
 canonical session IDs must not be reused after deletion.
 """
+import base64
 import json
 import os
 import subprocess
@@ -40,7 +41,7 @@ def append(sid, role, *, content, tool_calls=(), **fields):
 	store.messages.append(sid, NewMessage(role=role, content=content, tool_calls=tuple(tool_calls), **fields))
 
 
-suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger")
+suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop")
 for suffix in suffixes:
 	sid = SessionId(f"ui-tweaks-example-{suffix}")
 	if store.sessions.get(sid) is not None:
@@ -48,6 +49,16 @@ for suffix in suffixes:
 	# A bare "local" row lacks a canonical route and cannot resume; Desktop history is natively adoptable.
 	store.sessions.create(NewSession(session_id=sid, source="desktop", cwd=str(WORKSPACE), profile_name="default"))
 	store.sessions.set_title(sid, f"UI Tweaks — {suffix} (invented)")
+	if suffix == "vision-crop":
+		# A bare Markdown destination would lose [1] to Desktop's citation cleanup.
+		image = WORKSPACE / "sample (blue)[1].png"
+		image.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAFAAAAAwCAIAAAAJh2qgAAAAVklEQVR4nO3PAQ3AIADAMEAcwtCEwLv4k71VsM197viT9XXA2wzXGa4zXGe4znCd4TrDdYbrDNcZrjNcZ7jOcJ3hOsN1husM1xmuM1xnuM5wneE6w3UPum8B3IljWxAAAAAASUVORK5CYII="))
+		args = {"image_url": str(image), "question": "Which color?"}
+		append(sid, "user", content="Inspect the invented image.")
+		append(sid, "assistant", content="", tool_calls=[{"id": "vision", "type": "function", "function": {"name": "vision_analyze", "arguments": json.dumps(args)}}])
+		append(sid, "tool", content="Image loaded into your context.\n\nQuestion: Which color?\n\nNote: Crop offset (10, 20).\n[screenshot]", tool_name="vision_analyze", tool_call_id="vision")
+		append(sid, "assistant", content="Invented vision data. No tools were executed.")
+		continue
 	if suffix == "ledger":
 		append(sid, "user", content="Inspect the invented activity ledger.")
 		calls = [
