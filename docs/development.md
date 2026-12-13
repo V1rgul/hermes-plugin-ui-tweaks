@@ -98,11 +98,17 @@ Ledger also handles tool-only replays while a turn is running. It joins adjacent
 Desktop sometimes paints part of a conversation twice although the server holds one copy ([#134415](https://github.com/NousResearch/hermes-agent/issues/134415)), for example after leaving a session mid-turn and coming back, or after an in-place context compaction during a turn.
 
 - When a turn ends, or after switching to a session, the plugin looks for a repeated run of assistant prose in the main chat. Tool rows, thinking blocks and short repeated wording are ignored.
-- If it finds one, it asks Desktop to rebuild that session from the server, as Desktop itself does after missing gateway events. No page reload, no request to the server; other tabs and the composer are untouched.
+- If it finds one, it signals a replay gap locally. Desktop requests a fresh snapshot from the server without a page reload. The SDK's `openSession({ refreshInPlace: true })` can merge into the existing transcript instead of replacing it, so it cannot reliably remove a duplicate. The native manual `/compress` repair does not cover every navigation or streaming replay. If a new turn starts while the plugin waits for a socket, it skips the rebuild.
 - A broom button next to the model picker, in every composer including split tiles, does the same on demand. It turns orange when that chat shows duplicates, sweeps while cleaning, and is disabled and struck through while the session is working.
 - In a split tile, the button acts on the tile once it has focus (clicking in it is enough). Automatic resync covers the primary chat only.
 
 ## Implementation and compatibility
+
+Desktop 1.0.3 separates the focused agent (`host.state.profile`) from the active gateway (`host.state.gatewayProfile`, previously `profile`). Read the window's timestamp setting through `host.requestProfile` with the matching connection and gateway profile from `host.profileRoutes`; the command uses the route's `targetProfile` on the backend. A tile click or a pinned draft must not redirect this read. In All Profiles, a chat and the gateway can have different owners: retain the primary chat's verified `focusedSessionOwner` across tile focus until its runtime or gateway changes, rather than borrowing either the tile or the gateway's profile.
+
+The SDK's transcript directives draw new, explicitly authored content; tool media renderers handle files from tools owned by their own package. Neither exposes existing native calls for grouping or provides a slot in each response. The redesigned shell keeps chats mounted under Settings. Defer layout work on those inert messages until the cover lifts, including changes made while their pane was inactive.
+
+The queue has no SDK selector. `session.info` supplies the `automation` flag by admission ID before `pending-submissions.ts` drops it. Recheck stored queues after that dispatch or a cross-window storage change even when the count stays unchanged. A fresh mount can miss that event: match process and delegation headers, not arbitrary bracketed text, on stored server rows without controls. When a composer floats outside the chat, match its `data-composer-owner` to the chat's `data-composer-surface-id` for both queue and broom actions.
 
 The plugin does not change Hermes's settings, messages, file contents or tool execution. The settings page reads the profile's config and the Ledger asks Desktop for full saved results on expansion. Neither needs an agent-side component. The public SDK supplies registration and disposal but no default-expansion hook for these chat controls. The plugin therefore uses isolated styling and disclosure controllers:
 

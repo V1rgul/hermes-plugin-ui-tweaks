@@ -100,6 +100,31 @@ test('one layout choice switches mounted calls without an animation setting', as
 	assert.equal(await page.locator('[data-tool-row]:visible').count(), 0)
 })
 
+test('switching layouts under Settings restores settled rows when the same pane is uncovered', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => {
+		const cover = document.createElement('section')
+		document.body.append(cover)
+		cover.append(document.querySelector('main'))
+		window.draw(2)
+		window.mountPluginSettings()
+	})
+	await page.locator('[data-hl-tool=terminal]').waitFor()
+	const cover = page.locator('section:has(> main)')
+	for (const name of ['Tree', 'Ledger']) {
+		await cover.evaluate(el => { el.inert = true; el.setAttribute('aria-hidden', 'true') })
+		await page.getByRole('radio', { name, exact: true }).check()
+		await cover.evaluate(el => { el.inert = false; el.removeAttribute('aria-hidden') })
+		if (name === 'Tree') {
+			// This fixture has no native geometry tokens. Exercise the mounted toggle; the Webapp checks the hit target.
+			const head = page.locator('[data-hermes-tree-head] button')
+			await head.evaluate(button => button.click())
+			assert.equal(await head.getAttribute('aria-expanded'), 'false')
+		} else await page.locator('[data-hl-tool=terminal]').click()
+	}
+	await page.locator('.hl-toggle').first().waitFor()
+})
+
 test('Tree reuses the service and operation artwork, preserves status and restores native glyphs on Off', async t => {
 	const page = await fixture(t)
 	await page.evaluate(() => { window.drawTools(['terminal', 'hindsight_reflect', 'hindsight_recall']); window.mountPluginSettings() })

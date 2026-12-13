@@ -99,14 +99,14 @@ test('a running turn without a live trace uses adjacency, then splits into batch
 	} finally { await page.close() }
 })
 
-async function liveFixture({ ambiguous = false, collision = false, tile = false } = {}) {
+async function liveFixture({ ambiguous = false, collision = false, tile = false, split = false, profile = 'default' } = {}) {
 	const page = await fixture({ streaming: true })
-	await page.evaluate(tile => {
+	await page.evaluate(({ tile, split, profile }) => {
 		const surface = document.querySelector('[data-slot="aui_thread-content"]')
 		surface.dataset.chatSurface = ''
 		surface.dataset.sessionAnchor = tile ? 'session-tile:stored' : 'workspace'
 		const listeners = new Map()
-		const route = { connectionId: 'local', profile: 'default' }
+		const route = { connectionId: 'local', profile }
 		const atom = value => {
 			const subscribers = new Set()
 			return {
@@ -119,6 +119,7 @@ async function liveFixture({ ambiguous = false, collision = false, tile = false 
 			state: { activeSessionId: atom(tile ? 'main' : 'chat'), connectionId: atom(route.connectionId), profile: atom(route.profile), focusedStoredSessionId: atom(tile ? 'main' : 'stored'), focusedSessionId: atom(tile ? 'main' : 'chat'), focusedSessionOwner: atom(route) },
 			onEvent(type, fn) { listeners.set(type, fn); return () => listeners.delete(type) }
 		}
+		if (split) window.pluginHost.state.gatewayProfile = atom('default')
 		let seq = 0
 		window.emit = (type, payload = {}, extra = {}) => {
 			const event = { type, payload, ...route, session_id: 'chat', admission_id: 'turn', seq: ++seq, ...extra }
@@ -126,7 +127,7 @@ async function liveFixture({ ambiguous = false, collision = false, tile = false 
 			listeners.get('*')?.(event)
 		}
 		window.listenerCount = () => listeners.size
-	}, tile)
+	}, { tile, split, profile })
 	await activatePlugin(page, source)
 	await page.evaluate(async ({ ambiguous, collision }) => {
 		const now = Date.now
@@ -176,6 +177,23 @@ test('live batches follow model steps across delays, identical clocks, interveni
 		assert.deepEqual(await marks(page), { ...expected, a1: 'first+folded', a2: 'last+folded' })
 		await page.evaluate(() => window.disposePlugin())
 		assert.equal(await page.evaluate(() => window.listenerCount()), 0)
+	} finally { await page.close() }
+})
+
+test('a different profile gaining tile focus does not merge live batches in the primary chat', async () => {
+	const page = await liveFixture({ split: true, profile: 'research' })
+	try {
+		assert.equal((await marks(page)).s1, '-')
+		await page.evaluate(() => {
+			const state = window.pluginHost.state
+			state.focusedStoredSessionId.set('tile')
+			state.focusedSessionId.set('tile-runtime')
+			state.focusedSessionOwner.set({ connectionId: 'local', profile: 'work' })
+			state.profile.set('work')
+		})
+		assert.equal((await marks(page)).a2, 'last', 'the primary still uses its own trace in All Profiles')
+		await page.evaluate(() => window.pluginHost.state.gatewayProfile.set('other'))
+		assert.equal((await marks(page)).a2, 'middle', 'changing the gateway alone invalidates that match')
 	} finally { await page.close() }
 })
 
@@ -584,6 +602,57 @@ test('a draft the user already typed is never replaced: the prompt goes to a new
 		const calls = (await page.evaluate(() => window.calls)).slice(2)
 		assert.deepEqual(calls.map(call => call.slice(0, 2)), [['newChat'], ['setDraft', 'new']])
 		assert.match(calls[1][2], /^Run `hermes --profile work config set display.timestamps true` on the Hermes host/)
+	} finally { await page.close() }
+})
+
+test('timestamp help follows the gateway config, not a pinned draft, and matches Desktop’s boolean parser', async () => {
+	const page = await fixture()
+	try {
+		await timestampsHost(page, { config: 'on' })
+		await page.evaluate(() => {
+			document.querySelector('[data-slot="aui_thread-content"]').remove()
+			window.focusChat(null)
+			window.pluginHost.state.gatewayProfile = { get: () => 'default' }
+		})
+		await activatePlugin(page, source)
+		await page.evaluate(() => window.mountPluginSettings())
+		await page.waitForFunction(() => document.querySelector('[data-hermes-timestamps-status]:not([data-hermes-timestamps-status="checking"])'))
+		assert.equal(await statusOf(page), 'off')
+		assert.equal(await page.locator('[data-hermes-timestamps-command]').inputValue(), 'hermes config set display.timestamps true')
+	} finally { await page.close() }
+})
+
+test('timestamp help switches scoped routes and ignores the old gateway’s late answer', async () => {
+	const page = await fixture()
+	try {
+		page.setDefaultTimeout(3000)
+		await timestampsHost(page)
+		await page.evaluate(() => {
+			document.querySelector('[data-slot="aui_thread-content"]').remove()
+			const host = window.pluginHost
+			let profile = 'first'
+			const listeners = new Set()
+			host.state.gatewayProfile = { get: () => profile, listen(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
+			host.state.connectionId = { get: () => 'remote' }
+			window.switchProfile = name => { profile = name; listeners.forEach(fn => fn(name)) }
+			host.profileRoutes = async () => ['other', 'remote'].map(connectionId => ({ connectionId, profile, targetProfile: `backend-${profile}` }))
+			host.requestProfile = async (route, method, params) => {
+				window.calls.push([route.connectionId, route.profile, method, params.key])
+				if (route.profile === 'first') await new Promise(resolve => { window.finishRead = resolve })
+				return { config: { display: { timestamps: route.profile === 'first' } } }
+			}
+		})
+		await activatePlugin(page, source)
+		await page.evaluate(() => window.mountPluginSettings())
+		await page.waitForFunction(() => window.finishRead !== undefined)
+		await page.evaluate(() => window.switchProfile('second'))
+		const field = page.locator('[data-hermes-timestamps-command]')
+		await field.waitFor()
+		await page.evaluate(() => window.finishRead())
+		await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+		assert.equal(await statusOf(page), 'off')
+		assert.equal(await field.inputValue(), 'hermes --profile backend-second config set display.timestamps true')
+		assert.deepEqual(await page.evaluate(() => window.calls), [['remote', 'first', 'config.get', 'full'], ['remote', 'second', 'config.get', 'full']])
 	} finally { await page.close() }
 })
 

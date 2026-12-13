@@ -244,7 +244,30 @@ test('a split tile is flagged and resynced by its own button, once it has focus'
 		await page.evaluate(() => { window.focusTile(); return window.controller.resyncFrom(window.chat('tile')) })
 		assert.deepEqual(await page.evaluate(() => window.gaps), ['runtime-9'])
 		assert.equal(await duplicated(page, 'tile'), false)
-		assert.equal(await page.evaluate(() => window.notes.at(-1).message), 'Chat resynced from the server.')
+		assert.equal(await page.evaluate(() => window.notes.at(-1).message), 'Duplicated messages cleared.')
+	} finally { await page.close() }
+})
+
+test('floating composer actions follow their own surfaces and an unconfirmed refresh is only a request', async () => {
+	const page = await fixture({ blocks: turn, rebuilds: false, autoResync: false })
+	try {
+		await page.evaluate(() => {
+			window.focusTile()
+			for (const name of ['main', 'tile']) {
+				const surface = window.chat(name)
+				const actions = surface.querySelector('[data-composer-actions]')
+				actions.dataset.composerOwner = surface.dataset.composerSurfaceId = `:composer-${name}:`
+				document.body.append(actions)
+			}
+			window.fakeHost.state.busyBySession.set({ 'runtime-1': true })
+		})
+		const actions = page.locator('[data-composer-actions]')
+		assert.deepEqual(await actions.evaluateAll(nodes => nodes.map(el => window.controller.viewOf(el).busy)), [true, false])
+		await actions.nth(1).evaluate(el => window.controller.resyncFrom(el))
+		assert.deepEqual(await page.evaluate(() => window.gaps), ['runtime-9'])
+		assert.deepEqual(await page.evaluate(() => window.notes.map(note => note.message)), ['Chat resync requested.'])
+		await actions.first().evaluate(el => window.chat('main').append(el))
+		assert.equal((await view(page)).busy, true)
 	} finally { await page.close() }
 })
 
@@ -305,7 +328,7 @@ test('the composer broom turns orange on duplicates, sweeps while cleaning, and 
 test('disposal settles an in-flight resync at every wait, with nothing dispatched or reported afterwards', async t => {
 	const cases = [
 		{ name: 'verification polling', blocks: [...turn, ...turn], rebuilds: false, delays: { verify: 10000, poll: 5000 }, gaps: 1, notes: [] },
-		{ name: 'minimum visible time', blocks: turn, delays: { minRunning: 10000 }, gaps: 1, notes: ['success'] },
+		{ name: 'minimum visible time', blocks: turn, delays: { minRunning: 10000 }, gaps: 1, notes: ['info'] },
 		{ name: 'socket discovery', blocks: turn, closed: true, delays: { socketWait: 10000 }, gaps: 0, notes: [] }
 	]
 	for (const { name, closed, gaps, notes, ...options } of cases) await t.test(name, async () => {
@@ -352,7 +375,7 @@ test('a timed-out socket wait still reports and releases the closed socket, and 
 		await startResync(page)
 		assert.equal(await settles(page), true)
 		assert.deepEqual(await page.evaluate(() => window.gaps), ['runtime-1'])
-		assert.equal(await page.evaluate(() => window.notes.at(-1).kind), 'success')
+		assert.equal(await page.evaluate(() => window.notes.at(-1).kind), 'info')
 	} finally { await page.close() }
 })
 
@@ -364,6 +387,21 @@ test('a chat switched away during verification stops it silently', async () => {
 		assert.equal(await settles(page), true, 'verification stops once the chat shows another session')
 		assert.deepEqual(await page.evaluate(() => window.notes), [])
 		assert.equal((await view(page)).running, false)
+	} finally { await page.close() }
+})
+
+test('a reconnect during a new turn cancels a waiting resync, but the next idle click works', async () => {
+	const page = await fixture({ blocks: turn, autoResync: false, delays: { socketWait: 5000 } })
+	try {
+		await release(page)
+		await startResync(page)
+		await page.evaluate(() => { window.fakeHost.state.busyBySession.set({ 'runtime-1': true }); window.openSocket() })
+		assert.equal(await settles(page), true)
+		assert.deepEqual(await page.evaluate(() => [window.gaps, window.notes]), [[], []])
+		await page.evaluate(() => window.fakeHost.state.busyBySession.set({}))
+		await startResync(page)
+		assert.equal(await settles(page), true)
+		assert.deepEqual(await page.evaluate(() => window.gaps), ['runtime-1'])
 	} finally { await page.close() }
 })
 
