@@ -2225,14 +2225,17 @@ ${scope} > [data-hermes-ledger-covered], [data-hermes-ledger]:empty { display: n
 .hl-tools + .hl-files::before { content: ''; position: absolute; inset-inline-start: -20px; inset-block-start: 0.25em; height: 1em; border-inline-start: 1px solid currentColor; opacity: .6 }
 .hl-files button[data-hl-file] { column-gap: 4px }
 .hl-tools .hl-failed { display: inline-flex; white-space: nowrap }
-.hl-failed { color: var(--ui-orange, #ef993f) }
+.hl-failed { color: color-mix(in oklab, var(--ui-orange, #ef993f) 45%, var(--hl-ink)) }
 .hl-patch-header { color: var(--ui-accent, var(--ui-text-primary)) }
 .hl-delta, .hl-number, .hl-files button > span:not(:first-child) { flex: none; white-space: nowrap }
 .hl-delta > span, .hl-files button > span { display: inline-flex; gap: 0 }
 .hl-files button > .hl-delta, .hl-delta { column-gap: 2px }
 .hl-number { display: inline-flex; gap: 0; vertical-align: top }
-.hl-plus { color: var(--ui-green, #37ad79) }
-.hl-minus { color: var(--ui-red, #e16770) }
+.hl-plus { --hl-change: var(--ui-green, #37ad79) }
+.hl-minus { --hl-change: var(--ui-red, #e16770) }
+.hl-plus, .hl-minus { color: var(--hl-change) }
+/* Soften line counts without muting patch text or terminal exit codes. */
+.hl-delta > :is(.hl-plus, .hl-minus) { color: color-mix(in oklab, var(--hl-change) 30%, var(--hl-ink)) }
 .hl-digit { display: inline-grid; position: relative; overflow: hidden; height: var(--hl-line); font-variant-numeric: tabular-nums }
 .hl-digit > span { display: block; grid-area: 1/1; line-height: var(--hl-line) }
 .hl-old { position: absolute; inset: 0 }

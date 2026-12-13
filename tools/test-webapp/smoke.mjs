@@ -633,11 +633,23 @@ async function smoke(page, context, shot) {
 			const color = selector => getComputedStyle(document.querySelector(selector)).color
 			const lines = [...body.querySelectorAll('pre span')]
 			const colors = prefix => lines.filter(line => line.textContent.startsWith(prefix)).map(line => getComputedStyle(line).color)
-			return { headers: colors('*** Update File:'), additions: colors('+'), removals: colors('-'), green: color('.hl-files .hl-plus'), red: color('.hl-files .hl-minus'), plain: color('.hl-body pre') }
+			// Compare rendered channels, not CSS strings: the theme and mixed counters use different color spaces.
+			const ctx = document.createElement('canvas').getContext('2d')
+			const greenMinusRed = value => {
+				ctx.clearRect(0, 0, 1, 1)
+				ctx.fillStyle = value
+				ctx.fillRect(0, 0, 1, 1)
+				const [r, g] = ctx.getImageData(0, 0, 1, 1).data
+				return g - r
+			}
+			const additions = colors('+'), removals = colors('-')
+			const plus = greenMinusRed(color('.hl-files .hl-plus')), minus = greenMinusRed(color('.hl-files .hl-minus'))
+			const softer = plus > 0 && minus < 0 && additions.every(c => greenMinusRed(c) > plus) && removals.every(c => greenMinusRed(c) < minus)
+			return { headers: colors('*** Update File:'), additions, removals, softer, plain: color('.hl-body pre') }
 		})
-		const { headers, additions, removals, green, red, plain } = report.patchColors
-		check(additions.length === 4 && removals.length === 4 && additions.every(c => c === green) && removals.every(c => c === red) && green !== red, 'Show requested additions and removals in the same colors as the ledger counters')
-		check(headers.length === 3 && headers.every(c => ![green, red, plain].includes(c)), 'Patch file headers have a distinct color')
+		const { headers, additions, removals, softer, plain } = report.patchColors
+		check(additions.length === 4 && removals.length === 4 && softer, 'Green and red line counts should be less saturated than the corresponding patch lines')
+		check(headers.length === 3 && headers.every(c => ![...additions, ...removals, plain].includes(c)), 'Patch file headers have a distinct color')
 		await strip.nth(1).click()
 		await output.locator('.aui-shiki span[style]').first().waitFor()
 		check(!(await output.innerText()).includes('plugin.js'), 'The confirmed retry still shows just the selected diff')
