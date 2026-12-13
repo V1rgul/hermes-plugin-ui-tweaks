@@ -245,8 +245,42 @@ test('collapsed counters show failed attempts per action without adding a separa
 	assert.ok(await terminal.locator('.hl-failed').isVisible())
 	await terminal.locator('.hl-failed').click()
 	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#1', '#2', '#6', '#7'])
+	const failedRows = page.locator('.hl-line:has(.hl-failed) .hl-ordinal')
+	assert.deepEqual(await failedRows.allTextContents(), ['#2', '#6'])
 	await tools.getByRole('button', { name: /Hindsight.*Recall 2, 1 failed attempt, Reflect 1/ }).locator('.hl-failed').click()
 	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#3', '#4', '#5'])
+	assert.deepEqual(await failedRows.allTextContents(), ['#3'])
+})
+
+test('expanded searches mark only the failed row before opening its output', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ toolName: 'search_files', toolCallId: 'missing', args: { pattern: 'not_found', path: 'tools/file_tools.py' }, result: { error: 'Path not found' } },
+		{ toolName: 'search_files', toolCallId: 'retry', args: { pattern: 'not_found', path: 'tools' }, result: { total_count: 0 } }
+	]))
+	const counter = page.locator('[data-hl-tool=search_files]')
+	assert.equal(await counter.textContent(), '2!1')
+	await counter.click()
+	assert.equal(await page.locator('.hl-output').count(), 0)
+	assert.deepEqual(await page.locator('.hl-line:has(.hl-failed) .hl-ordinal').allTextContents(), ['#1'])
+	assert.ok(await page.locator('.hl-line .hl-failed').isVisible())
+	await page.getByRole('button', { name: '#1 Failed: not_found · tools/file_tools.py' }).click()
+	assert.equal(await page.locator('.hl-output').textContent(), 'Path not found')
+})
+
+test('compact labels mark failures even when a tool has no detail button', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ toolName: 'skill_view', toolCallId: 'miss', args: { name: 'missing' }, result: { error: 'Unknown skill' } },
+		{ toolName: 'skill_view', toolCallId: 'hit', args: { name: 'found' }, result: { success: true } },
+		{ toolName: 'browser_vault', toolCallId: 'vault', args: { action: 'list' }, result: { success: false } }
+	]))
+	await page.locator('[data-hl-tool=skill_view]').click()
+	const strip = page.locator('.hl-strip')
+	assert.deepEqual(await strip.locator('button:has(.hl-failed)').allTextContents(), ['missing!'])
+	await page.locator('[data-hl-tool=browser_vault]').click()
+	assert.equal(await strip.textContent(), 'list!')
+	assert.equal(await strip.getByRole('button').count(), 0)
 })
 
 test('extension error envelopes count meaningful failures, not empty fields or errors in returned data', async t => {
@@ -872,6 +906,7 @@ test('a saved browser error with empty stdout shows stderr through its final lin
 	await page.waitForFunction(() => window.pending[7] != null)
 	await page.evaluate(result => window.pending[7](result), result)
 	assert.equal(await page.locator('.hl-output').textContent(), result.stderr)
+	assert.equal(await page.locator('.hl-strip button .hl-failed').isVisible(), true)
 	await counter.click()
 	assert.equal(await counter.textContent(), '1!1')
 	assert.equal(await counter.getAttribute('aria-expanded'), 'false')

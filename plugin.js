@@ -1778,9 +1778,10 @@ function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
 				const label = file && call.failed ? `Failed edit: ${file.path}` : callPreview(call)
 				const edit = file ? file.edits.get(call) : call.edits.length === 1 ? call.edits[0] : null
 				const text = isLabel(name) ? label : index + 1
-				if (name === 'browser_vault' || (isLabel(name) && call.part.result == null && !call.failed)) return jsx('span', { children: text }, call.id)
+				const failure = call.failed && jsx('span', { className: 'hl-failed', role: 'img', 'aria-label': 'Failed', children: '!' })
+				if (name === 'browser_vault' || (isLabel(name) && call.part.result == null && !call.failed)) return jsxs('span', { children: [text, failure] }, call.id)
 				return jsxs('button', { type: 'button', title: label, 'aria-expanded': call === current, onClick: () => choose(call.id), children: [
-					text, edit && delta(edit), name === 'execute_code' && ledgerExit(call), call.failed && (file ? jsx('span', { className: 'hl-failed', children: '!' }) : ' !')
+					text, edit && delta(edit), name === 'execute_code' && ledgerExit(call), failure
 				] }, call.id)
 			}) }),
 			jsx(LedgerFold, { children: detail(current) })
@@ -1790,16 +1791,16 @@ function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
 		const open = call === current
 		const process = name === 'process_manage'
 		const command = name === 'terminal'
-		const failed = name === 'web_extract' && call.failed
+		const failed = call.failed
 		const text = callPreview(call)
 		return jsxs('div', { children: [
 			jsxs('div', { className: 'hl-line', 'data-hl-operation': call.name, children: [
 				jsx('button', { type: 'button', className: 'hl-toggle', 'aria-label': `#${call.index} ${family ? actionName(call.name) + ' ' : ''}${failed ? 'Failed: ' : ''}${text}`, title: family ? call.name : undefined, 'aria-expanded': open, onClick: () => choose(call.id) }),
 				jsx('span', { className: 'hl-caret', 'aria-hidden': true, children: '›' }),
 				jsx('span', { className: 'hl-ordinal', children: `#${call.index}` }),
+				failed && jsx('span', { className: 'hl-failed', 'aria-hidden': true, children: '!' }),
 				family && jsxs('span', { className: 'hl-operation', children: [ledgerIcon(call.name), jsx('span', { children: actionName(call.name) })] }),
 				(command || process) && ledgerExit(call),
-				failed && jsx('span', { className: 'hl-failed', 'aria-hidden': true, children: '!' }),
 				jsx(LedgerPreview, { call, text, open, observer }),
 				process && !open && jsx('span', { children: call.result.status })
 			] }),

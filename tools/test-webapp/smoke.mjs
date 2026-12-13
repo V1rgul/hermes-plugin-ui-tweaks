@@ -590,7 +590,12 @@ async function smoke(page, context, shot) {
 		await tool('hindsight_recall').locator('.hl-failed').click()
 		await page.locator('.hl-ordinal').nth(2).waitFor()
 		check((await page.locator('.hl-ordinal').allTextContents()).join() === '#4,#5,#6', 'The failure label still opens every action in the service')
-		report.checks.push('collapsed failure counts and unfiltered service disclosure')
+		const failedRows = page.locator('.hl-line:has(.hl-failed) .hl-ordinal')
+		check((await failedRows.allTextContents()).join() === '#4' && !await output.count(), 'Only the failed service action is marked before opening any output')
+		await tool('terminal').click()
+		await page.locator('[data-hl-operation=terminal]').last().waitFor()
+		check((await failedRows.allTextContents()).join() === '#2', 'Mark the timed-out command, not the nonzero exit or successful retry')
+		report.checks.push('collapsed failure counts and markers on individual calls in unfiltered groups')
 		let reads = 0
 		const countRead = request => { if (/\/ui-tweaks-example-full-output\/messages\/\d+$/.test(new URL(request.url()).pathname)) reads++ }
 		page.on('request', countRead)
