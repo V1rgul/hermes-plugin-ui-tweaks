@@ -93,6 +93,8 @@ Disabling the plugin removes its preview/history styles, observers and listeners
 
 ## Duplicated messages
 
+Ledger also handles tool-only replays while a turn is running. It joins adjacent runs at the edges of assistant bubbles in one `aui_response-group`, across message timestamps and footers but not narration, thoughts, user prompts or cards. It compares call IDs, effective tool names and arguments, allowing live-only Desktop captions. Matching calls retain their first position and prefer recorded edits and complete results. A conflicting ID starts a separate ledger; different IDs count separately even for identical commands. This changes only the presentation: Desktop’s original rows remain available, including both copies.
+
 Desktop sometimes paints part of a conversation twice although the server holds one copy ([#134415](https://github.com/NousResearch/hermes-agent/issues/134415)), for example after leaving a session mid-turn and coming back, or after an in-place context compaction during a turn.
 
 - When a turn ends, or after switching to a session, the plugin looks for a repeated run of assistant prose in the main chat. Tool rows, thinking blocks and short repeated wording are ignored.

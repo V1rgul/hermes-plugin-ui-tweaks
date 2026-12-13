@@ -26,7 +26,23 @@ async function fixture(t, reducedMotion = 'no-preference') {
 			const title = jsx('span', { 'data-slot': 'tool-title', children: part.args.command || part.toolName })
 			return jsx('div', { 'data-tool-row': '', children: window.pluginReact.jsxs('div', { children: [glyph, title, jsx('time', { dateTime: part.timestamp })] }) })
 		}
-		window.drawParts = parts => root.render(parts.map(part => jsx(ToolEntry, { part: { type: 'tool-call', ...part } }, part.toolCallId)))
+		const entry = part => jsx(ToolEntry, { part: { type: 'tool-call', ...part } }, part.toolCallId)
+		window.drawParts = parts => root.render(parts.map(entry))
+		window.response = () => {
+			const group = document.createElement('section')
+			group.dataset.slot = 'aui_response-group'
+			document.body.append(group)
+			return parts => {
+				const bubble = document.createElement('section')
+				bubble.dataset.slot = 'aui_assistant-message-root'
+				bubble.innerHTML = '<div data-slot="aui_assistant-message-content"></div><span data-slot="timeline-timestamp">12:34</span><div data-slot="aui_msg-footer"><button>Copy</button></div>'
+				group.append(bubble)
+				const content = bubble.firstElementChild, root = createRoot(content)
+				bubble.draw = calls => root.render(calls.map(entry))
+				bubble.draw(parts)
+				return bubble
+			}
+		}
 		window.drawTools = names => root.render(names.map((toolName, index) => jsx(ToolEntry, {
 			part: { type: 'tool-call', toolCallId: String(index), toolName, args: { query: `request ${index}` }, result: 'ok' }
 		}, index)))
@@ -232,6 +248,161 @@ test('a live ledger follows narration at the response gap without losing the pre
 	assert.equal((await geometry()).native, true)
 })
 
+test('adjacent live snapshots share one ledger, completed results, unique edits and open selection', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		window.add = window.response()
+		window.run = { toolName: 'terminal', toolCallId: 'run', args: { command: 'build' } }
+		window.edit = { toolName: 'patch', toolCallId: 'edit', args: { path: 'example' }, result: { diff: '@@ -1 +1 @@\n-old\n+new' } }
+		window.a = window.add([window.run, window.edit])
+	})
+	await page.locator('[data-hl-tool=terminal]').click()
+	await page.locator('.hl-toggle').click()
+	assert.match(await page.locator('.hl-output').innerText(), /Waiting/)
+	await page.evaluate(() => {
+		const done = { ...structuredClone(window.run), result: { output: 'finished', exit_code: 0 } }
+		window.b = window.add([done, structuredClone(window.edit), { ...window.run, toolCallId: 'again' }])
+		window.b.insertAdjacentHTML('beforeend', '<span hidden data-slot="aui_message-streaming-marker" data-message-streaming="true"></span>')
+	})
+	await page.waitForFunction(() => document.querySelectorAll('[data-hermes-ledger-covered]').length === 5)
+	assert.equal(await page.locator('.hl-ledger').count(), 1)
+	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#1', '#3'])
+	assert.equal(await page.locator('.hl-output').innerText(), 'finished')
+	assert.equal(await page.locator('[data-hl-file]').textContent(), 'example+1−1')
+	assert.equal(await page.getByRole('button', { name: 'Copy' }).count(), 2)
+	await page.evaluate(() => window.a.remove())
+	await page.locator('.hl-ledger').waitFor()
+	assert.equal(await page.locator('.hl-output').innerText(), 'finished')
+	await page.locator('.hl-toggle').last().click()
+	assert.match(await page.locator('.hl-output').innerText(), /Waiting/)
+	await page.evaluate(() => window.disposePlugin())
+	assert.equal(await page.locator('[data-tool-row]:visible').count(), 3)
+})
+
+test('a saved snapshot and a live replay count each call once despite Desktop labels, retaining the richer result', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const add = window.response()
+		const calls = ['execute_code', 'terminal', 'read_file', 'process_manage'].flatMap((toolName, n) =>
+			Array.from({ length: [6, 7, 1, 1][n] }, (_, i) => ({ toolName, toolCallId: `${toolName}-${i}`, args: { command: `echo ${i}` }, result: { output: `out ${i}` } })))
+		calls.push({ toolName: 'patch', toolCallId: 'edit', args: { path: 'example' }, result: { diff: '@@ -1 +1 @@\n-old\n+new' } })
+		add(calls)
+		const replay = calls.map(({ result, ...call }) => ({ ...call, args: { ...call.args, context: 'live caption', preview: 'live preview' } }))
+		add([...replay, { ...calls[0], toolCallId: 'extra' }])
+	})
+	await page.waitForFunction(() => document.querySelectorAll('[data-hermes-ledger-covered]').length === 33)
+	assert.deepEqual(await page.locator('[data-hl-tool]').allTextContents(), ['7', '7', '1', '1'])
+	assert.deepEqual(await page.locator('[data-hl-file]').allTextContents(), ['example+1−1'])
+	await page.locator('[data-hl-tool=terminal]').click()
+	await page.locator('.hl-toggle').first().click()
+	assert.equal(await page.locator('.hl-output').innerText(), 'out 0')
+})
+
+test('a later partial patch cannot replace a complete diff in the merged ledger', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const add = window.response()
+		const edit = { toolName: 'patch', toolCallId: 'patch', args: { path: 'example' } }
+		add([{ ...edit, result: { diff: '@@ -1 +1 @@\n-old\n+new' } }])
+		add([{ ...edit, result: { diff: '@@ -1 +1 @@\n-old' }, resultTruncated: true }])
+	})
+	await page.waitForFunction(() => document.querySelectorAll('[data-hermes-ledger-covered]').length === 2)
+	assert.deepEqual(await page.locator('[data-hl-file]').allTextContents(), ['example+1−1'])
+})
+
+test('single bridged calls match their direct replay without unwrapping multi-call batches', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const add = window.response()
+		const entry = { name: 'terminal', arguments: '{"command":"ls"}' }
+		const shapes = [entry, { calls: JSON.stringify([entry]) }, { calls: entry }]
+		add(shapes.map((args, i) => ({ toolName: 'tool_call', toolCallId: `id${i}`, args })))
+		add(shapes.map((_, i) => ({ toolName: 'terminal', toolCallId: `id${i}`, args: { command: 'ls' } })))
+		add([{ toolName: 'tool_call', toolCallId: 'batch', args: { calls: [entry, entry] } }])
+	})
+	await page.waitForFunction(() => document.querySelectorAll('[data-hermes-ledger-covered]').length === 7)
+	assert.deepEqual(await page.locator('[data-hl-tool]').evaluateAll(nodes => nodes.map(n => [n.dataset.hlTool, n.textContent])), [['terminal', '3'], ['tool_call', '1']])
+})
+
+test('a native delivery notice in a mixed group stays visible and blocks the join', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const add = window.response()
+		window.a = add([{ toolName: 'read_file', toolCallId: 'read', args: { path: 'demo' } }])
+		add([{ toolName: 'terminal', toolCallId: 'after', args: { command: 'ls' } }])
+	})
+	await page.locator('[data-hl-tool=read_file]').waitFor()
+	await page.evaluate(() => {
+		const group = document.createElement('div')
+		group.dataset.toolGroup = ''
+		window.a.firstElementChild.append(group)
+		group.innerHTML = '<div data-tool-steps><div><div data-slot="aui_agent-delivery-notice">Messaged A</div></div></div>'
+		group.firstElementChild.prepend(window.a.querySelector('[data-tool-row]'))
+	})
+	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+	assert.equal(await page.getByText('Messaged A').isVisible(), true)
+	assert.equal(await page.locator('[data-tool-steps] [data-tool-row]').isVisible(), true)
+	await page.locator('[data-hl-tool=terminal]').click()
+	assert.deepEqual(await page.locator('.hl-ordinal').allTextContents(), ['#1'])
+})
+
+test('the open right-hand call follows a merge and a subsequent split', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const add = window.response()
+		for (const name of ['left', 'right']) window[name] = add([{ toolName: 'terminal', toolCallId: name, args: { command: name }, result: { output: `${name} output` } }])
+		window.split = () => window.right.firstElementChild.insertAdjacentHTML('afterbegin', '<div data-slot="aui_thinking">Thought</div>')
+	})
+	await page.locator('[aria-label="terminal · 2"]').waitFor()
+	await page.evaluate(() => window.split())
+	await page.locator('[data-hl-tool=terminal]').nth(1).click()
+	await page.locator('.hl-toggle').click()
+	await page.getByText('right output').waitFor()
+	await page.getByText('Thought').evaluate(node => node.remove())
+	await page.locator('[aria-label="terminal · 2"]').waitFor()
+	assert.deepEqual(await page.locator('.hl-output').allTextContents(), ['right output'])
+	await page.evaluate(() => window.split())
+	await page.locator('[data-hl-tool=terminal]').nth(1).waitFor()
+	assert.deepEqual(await page.locator('.hl-ledger').nth(1).locator('.hl-output').allTextContents(), ['right output'])
+	await page.locator('.hl-toggle').click()
+	assert.equal(await page.locator('.hl-output').count(), 0)
+})
+
+test('adjacent distinct calls merge and split again at visible boundaries, conflicts and response changes', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const add = window.response()
+		window.first = { toolName: 'terminal', toolCallId: 'first', args: { command: 'a' }, result: { output: 'ok' } }
+		window.second = { ...window.first, toolCallId: 'second', args: { command: 'b' } }
+		window.a = add([window.first])
+		window.b = add([window.second])
+		window.c = add([structuredClone(window.first)])
+		window.response()([window.first])
+	})
+	const counts = async expected => {
+		await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+		assert.deepEqual(await page.locator('[data-hl-tool=terminal]').allTextContents(), expected)
+	}
+	await page.waitForFunction(() => document.querySelectorAll('[data-hermes-ledger-covered]').length === 4)
+	await counts(['2', '1'])
+	for (const html of ['<div class="aui-md">Narration</div>', '<div data-slot="aui_thinking">Thought</div>', '<button>Card</button>']) {
+		await page.evaluate(html => window.b.firstElementChild.insertAdjacentHTML('afterbegin', html), html)
+		await counts(['1', '2', '1'])
+		await page.evaluate(() => window.b.firstElementChild.firstElementChild.remove())
+		await counts(['2', '1'])
+	}
+	await page.evaluate(() => window.b.insertAdjacentHTML('afterend', '<div data-slot="aui_user-message-root">New prompt</div>'))
+	await counts(['2', '1', '1'])
+	await page.locator('[data-slot=aui_user-message-root]').evaluate(el => el.remove())
+	await counts(['2', '1'])
+	await page.evaluate(() => window.c.draw([{ ...window.first, args: { command: 'different' }, timestamp: 'changed' }]))
+	await counts(['2', '1', '1'])
+	await page.evaluate(() => window.b.remove())
+	await counts(['1', '1', '1'])
+	await page.evaluate(() => window.c.remove())
+	await counts(['1', '1'])
+})
+
 test('clock ticks skip ledger discovery; a completion updates the open call without re-covering its neighbours', async t => {
 	const page = await fixture(t, 'reduce')
 	await page.evaluate(countSearches)
@@ -280,10 +451,11 @@ test('removing a message releases only its own ledger, even when call ids repeat
 	await page.locator('[data-hl-tool=read_file]').waitFor()
 	// Updating one message should not check connectivity of unrelated tools elsewhere in the chat.
 	await page.evaluate(() => {
-		const row = window.other.querySelector('[data-tool-row]')
 		const connected = Object.getOwnPropertyDescriptor(Node.prototype, 'isConnected').get
 		window.visits = 0
-		Object.defineProperty(row, 'isConnected', { get() { window.visits++; return connected.call(this) } })
+		for (const node of window.other.querySelectorAll('[data-tool-row], [data-hermes-ledger]')) {
+			Object.defineProperty(node, 'isConnected', { get() { window.visits++; return connected.call(this) } })
+		}
 		window.draw(2)
 	})
 	await page.locator('[aria-label="terminal · 2"]').waitFor()

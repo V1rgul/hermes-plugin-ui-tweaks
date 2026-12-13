@@ -754,7 +754,7 @@ function chatRows(content) {
 }
 
 // Rows sit in a list or stand alone as cards; either way their block is a child of the message content. Two rows are adjacent when they share a block or only boxless elements separate theirs, so text, a thought or another card ends the run.
-function runsOf(content, rows) {
+function runsOf(content, rows, ledger = false) {
 	const blockOf = row => {
 		let node = row
 		while (node.parentElement !== content) node = node.parentElement
@@ -767,7 +767,7 @@ function runsOf(content, rows) {
 		let adjacent = previous !== null
 		if (adjacent && block !== previous) {
 			for (let between = previous.nextElementSibling; between && between !== block; between = between.nextElementSibling) {
-				if (!between.hasAttribute('data-hermes-ledger') && between.getClientRects().length) { adjacent = false; break }
+				if (ledger ? !ledgerSpacer(between) : !between.hasAttribute('data-hermes-ledger') && between.getClientRects().length) { adjacent = false; break }
 			}
 		}
 		if (adjacent) runs.at(-1).push(row)
@@ -932,8 +932,15 @@ function ledgerEdits(name, args, result, failed) {
 
 function innerCall(part) {
 	if (part.toolName !== 'tool_call') return null
-	const { calls } = ledgerObject(part.args)
-	return calls?.length === 1 ? calls[0] : null
+	// Match Desktop's effectiveToolCall, including legacy history. A batch has no single owner.
+	const args = ledgerObject(part.args)
+	let calls = args.calls ?? args
+	if (typeof calls === 'string') {
+		try { calls = JSON.parse(calls) } catch { return null }
+	}
+	const entry = Array.isArray(calls) ? calls.length === 1 && calls[0] : calls
+	const name = typeof entry?.name === 'string' && entry.name.trim()
+	return name && name !== 'tool_call' ? { name, arguments: entry.arguments } : null
 }
 
 function toolName(part, inner) {
@@ -1435,11 +1442,17 @@ function LedgerPreview({ call, text, open, observer }) {
 	return jsx('div', { className: 'hl-preview', ref, children: call.name === 'terminal' && open ? richText(text, lang) : text })
 }
 
-function LedgerCalls({ calls, file, name, family, showOriginal }) {
+function LedgerCalls({ item, calls, file, name, family, showOriginal }) {
 	const [selected, select] = useState(null)
 	const choose = id => select(active => active === id ? null : id)
 	const detail = call => call && jsx(CallDetails, { call, edit: file?.edits.find(item => item.call === call)?.edit, showOriginal }, call.id)
 	const current = calls.find(call => call.id === selected)
+	// The open disclosure belongs to the call, not necessarily the first bubble in a merged run.
+	const anchor = current?.id ?? calls[0]?.id
+	useLayoutEffect(() => {
+		item.anchor = anchor
+		return () => { item.anchor = null }
+	}, [item, anchor])
 	const strip = file || isStrip(name) || isLabel(name)
 	const [observer] = useState(() => strip ? null : new ResizeObserver(measurePreviews))
 	if (strip) {
@@ -1523,7 +1536,14 @@ function useLedgerSelection() {
 	return { selected, toggle, panel }
 }
 
-function ActivityLedger({ entry }) {
+function ActivityLedger({ item }) {
+	// The outlet publishes only changes to the set of portals. Deliver streamed results directly to the mounted ledger, including updates before its first commit.
+	const [entry, setEntry] = useState(item.entry)
+	useLayoutEffect(() => {
+		item.update = setEntry
+		setEntry(item.entry)
+		return () => { item.update = null }
+	}, [item])
 	const { blocks, calls, tall } = entry
 	const { selected, toggle, panel } = useLedgerSelection()
 	const [original, showOriginal] = useState(false)
@@ -1564,7 +1584,7 @@ function ActivityLedger({ entry }) {
 		] }),
 		jsx(LedgerFold, { children: group && jsxs('div', { className: 'hl-panel', ref: panel, children: [
 			!file && !attempt && !family && !operationPath(selected) && jsx('div', { children: selected }),
-			jsx(LedgerCalls, { calls: group, file, family, name: selected, showOriginal: () => showOriginal(true) }, selected)
+			jsx(LedgerCalls, { item, calls: group, file, family, name: selected, showOriginal: () => showOriginal(true) }, selected)
 		] }) })
 	] })
 }
@@ -1594,11 +1614,49 @@ function sameLedgerPart(a, b) {
 		a.completedAt === b.completedAt && a.isError === b.isError && a.interrupted === b.interrupted
 }
 
+const responseGroup = '[data-slot="aui_response-group"]'
+const assistantRoot = '[data-slot="aui_assistant-message-root"]'
+const ledgerChrome = `${stamp}, [data-slot="aui_msg-footer"], [data-slot="aui_message-streaming-marker"], [data-hermes-ledger]`
+
+// Covered native rows have no layout box. They still separate runs if we could not read them. Don't infer adjacency from geometry in a hidden tab.
+function ledgerSpacer(node) {
+	return node.matches(ledgerChrome) || node.hidden
+}
+
+function atLedgerEdge(block, direction) {
+	for (let node = block[direction]; node; node = node[direction]) if (!ledgerSpacer(node)) return false
+	return true
+}
+
+// Stored and streamed JSON can have different property orders. Compare only on an ID collision, never hash the entire transcript.
+const eventFields = new Set(['context', 'preview', 'hermes_tool_labels'])
+function sameArguments(a, b, top = true) {
+	if (a === b) return true
+	if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
+	// Desktop adds captions to live arguments, but history can omit them. Never ignore a difference in an argument present on both calls.
+	for (const key of Object.keys(a)) {
+		if (Object.hasOwn(b, key)) {
+			if (!sameArguments(a[key], b[key], false)) return false
+		} else if (!top || !eventFields.has(key)) return false
+	}
+	return Object.keys(b).every(key => Object.hasOwn(a, key) || top && eventFields.has(key))
+}
+
+function resultQuality(call) {
+	if (call.edits.length) {
+		const complete = call.edits.every(edit => !edit.unknown)
+		return (complete ? 6 : 4) + (call.part.resultTruncated ? 0 : 1)
+	}
+	if (call.part.result != null) return call.part.resultTruncated ? 2 : 3
+	return call.failed || call.part.completedAt ? 1 : 0
+}
+
 function installLedgers(ctx, doc, getPreferences) {
 	if (!ctx || !sdk.TITLEBAR_AREAS?.center || !sdk.MessageTextContent) return null
-	const entries = new Map()
+	const entries = new Set()
 	const cache = new WeakMap()
 	const byContent = new WeakMap()
+	const byOwner = new WeakMap(), pending = new Set()
 	let publish, serial = 0, changed = false
 	// The permanent slot supplies the host's React context, not a title-bar control. The SDK permits React but not react-dom. Keep the React 19 portal record isolated here, with every target owned by this plugin.
 	function Outlet() {
@@ -1612,83 +1670,151 @@ function installLedgers(ctx, doc, getPreferences) {
 	}
 	ctx.register({ id: 'tool-ledgers', area: sdk.TITLEBAR_AREAS.center, render: Outlet })
 
-	function render(content, rows, used, streaming) {
-		const { tallerToolDetails: tall } = getPreferences()
+	function segment(content, rows, streaming) {
 		const calls = [], blocks = new Set(), ids = new Set()
+		let last
 		for (const row of rows) {
 			const part = mountedCall(row)
-			if (!part || ids.has(part.toolCallId)) return false
+			if (!part || ids.has(part.toolCallId)) return null
 			ids.add(part.toolCallId)
 			const block = row.closest('[data-tool-group]') || row
-			if (block.parentElement !== content) return false
+			if (block.parentElement !== content) return null
+			// These notices are siblings of native rows, not calls we can reproduce in the ledger.
+			if (block !== row && block !== last && block.querySelector('[data-slot="aui_agent-delivery-notice"]')) return null
 			blocks.add(block)
+			last = block
 			let call = cache.get(row)
-			if (!sameLedgerPart(call?.part, part)) call = ledgerCall(part)
-			const index = calls.length + 1
-			if (call.index !== index) {
-				call = { ...call, index }
+			if (!sameLedgerPart(call?.part, part)) {
+				call = ledgerCall(part)
 				cache.set(row, call)
 			}
 			calls.push(call)
 		}
-		const first = rows[0], start = blocks.values().next().value
-		used.add(first)
-		let item = entries.get(first)
-		// Desktop can replace the standalone first row when the second call creates a list. Preserve the portal and its open selection across that remount.
-		if (!byContent.has(content)) byContent.set(content, { owners: new Map(), rows: new Set() })
-		const { owners } = byContent.get(content)
-		const old = owners.get(calls[0].id)
-		if (!item && old && !old.isConnected) {
-			item = entries.get(old)
-			entries.delete(old)
-			if (item) entries.set(first, item)
+		const start = blocks.values().next().value
+		return { content, start, calls, blocks, streaming, head: atLedgerEdge(start, 'previousElementSibling'), tail: atLedgerEdge(last, 'nextElementSibling') }
+	}
+
+	// Cache each bubble separately. A streaming update should not rediscover native rows in older messages.
+	function update(content, runs, streaming) {
+		const root = content.parentElement
+		const owner = root?.matches(assistantRoot) && root.parentElement?.matches(responseGroup) ? root.parentElement : content
+		const old = byContent.get(content)
+		if (old && old.owner !== owner) pending.add(old.owner)
+		if (!runs.length && !old) return
+		const parts = runs.map(rows => segment(content, rows, streaming))
+		// Desktop can remount a standalone row as a list. Retain its portal (including the selected call) by first ID within this message only.
+		if (old?.owner === owner) {
+			const previous = new Map()
+			for (const part of old.parts) if (part) previous.set(part.calls[0].id, part.item)
+			for (const part of parts) if (part) part.item = previous.get(part.calls[0].id)
 		}
-		if (!item || item.id !== calls[0].id || item.content !== content) {
-			if (item) remove(first, item)
+		if (parts.length) byContent.set(content, { owner, parts })
+		else byContent.delete(content)
+		pending.add(owner)
+	}
+
+	function render(parts, used, merged) {
+		const { tallerToolDetails: tall } = getPreferences()
+		const { content, start } = parts[0]
+		let item
+		for (const part of parts) {
+			const candidate = part.item
+			if (!candidate || used.has(candidate) || !entries.has(candidate)) continue
+			if (!candidate.anchor) { item ??= candidate; continue }
+			// On a split, leave the selected portal for the side that still contains its call.
+			if (merged ? merged.has(candidate.anchor) : part.calls.some(call => call.id === candidate.anchor)) {
+				item = candidate
+				break
+			}
+		}
+		if (!item) {
 			const target = doc.createElement('div')
 			target.dataset.hermesLedger = ''
-			item = { target, key: String(++serial), id: calls[0].id, content }
-			entries.set(first, item)
+			item = { target }
+			item.portal = {
+				$$typeof: Symbol.for('react.portal'), key: String(++serial), containerInfo: target, implementation: null,
+				children: jsx(LedgerBoundary, { children: jsx(ActivityLedger, { item }) })
+			}
+			entries.add(item)
+			changed = true
 		}
-		owners.set(item.id, first)
+		used.add(item)
 		if (item.target.nextSibling !== start) content.insertBefore(item.target, start)
 		const prev = item.entry
+		if (prev?.tall === tall && parts.length === item.parts?.length && parts.every((p, i) => p === item.parts[i])) return
+		item.parts = parts
+		const blocks = new Set()
+		for (const part of parts) {
+			part.item = item
+			for (const block of part.blocks) blocks.add(block)
+		}
+		const calls = Array.from(merged?.values() ?? parts[0].calls, (call, i) =>
+			prev?.calls[i]?.part === call.part ? prev.calls[i] : { ...call, index: i + 1 })
 		const sameBlocks = prev && blocks.size === prev.blocks.size && [...blocks].every(b => prev.blocks.has(b))
-		if (sameBlocks && prev.tall === tall && calls.length === prev.calls.length && calls.every((c, i) => c === prev.calls[i])) return true
-		item.entry = { calls, blocks: sameBlocks ? prev.blocks : blocks, tall, live: !prev && streaming }
-		item.portal = {
-			$$typeof: Symbol.for('react.portal'), key: item.key, containerInfo: item.target, implementation: null,
-			children: jsx(LedgerBoundary, { children: jsx(ActivityLedger, { entry: item.entry }) })
-		}
-		changed = true
-		return true
+		if (sameBlocks && prev.tall === tall && calls.length === prev.calls.length && calls.every((c, i) => c === prev.calls[i])) return
+		item.entry = { calls, blocks: sameBlocks ? prev.blocks : blocks, tall, live: !prev && parts.some(p => p.streaming) }
+		item.update?.(item.entry)
 	}
 
-	function remove(first, item) {
+	function remove(item) {
 		item.target.remove()
-		const { owners, rows } = byContent.get(item.content)
-		if (owners.get(item.id) === first) owners.delete(item.id)
-		rows.delete(first)
-		entries.delete(first)
+		entries.delete(item)
 		changed = true
 	}
 
-	// Only reconcile the previous runs of this message. Remounts can transfer a portal to a different first row.
-	function prune(content, used) {
-		const index = byContent.get(content)
-		if (!index) return
-		for (const first of index.rows) {
-			const item = entries.get(first)
-			if (item?.content === content && !used.has(first)) remove(first, item)
+	function reconcile(owner) {
+		const used = new Set()
+		let chain = [], seen
+		function finish() {
+			if (chain.length) render(chain, used, seen)
+			chain = []
+			seen = null
 		}
-		index.rows = used
+		function append(content) {
+			const parts = byContent.get(content)?.parts
+			if (!parts) return finish()
+			for (const part of parts) {
+				if (!part || !part.head) finish()
+				if (!part) continue
+				if (chain.length) {
+					seen ??= new Map(chain[0].calls.map(call => [call.id, call]))
+					// An ID reused for a different operation is not evidence of a duplicate. Keep both disclosures independently usable.
+					if (part.calls.some(call => {
+						const old = seen.get(call.id)
+						return old && (old.name !== call.name || !sameArguments(old.args, call.args))
+					})) finish()
+					if (seen) for (const call of part.calls) {
+						const old = seen.get(call.id)
+						if (!old || resultQuality(call) >= resultQuality(old)) seen.set(call.id, call)
+					}
+				}
+				chain.push(part)
+				if (!part.tail) finish()
+			}
+		}
+		if (owner.matches(scope)) append(owner)
+		else for (const root of owner.children) {
+			if (ledgerSpacer(root)) continue
+			if (!root.matches(assistantRoot)) { finish(); continue }
+			for (const child of root.children) {
+				if (child.matches(scope)) append(child)
+				else if (!ledgerSpacer(child)) finish()
+			}
+		}
+		finish()
+		for (const item of byOwner.get(owner) || []) if (!used.has(item)) remove(item)
+		byOwner.set(owner, used)
 	}
 	return {
-		render, prune,
+		update,
+		structure(owner) { if (byOwner.has(owner)) pending.add(owner) },
+		get pending() { return pending.size },
 		unchanged: row => sameLedgerPart(cache.get(row)?.part, mountedCall(row)),
 		get size() { return entries.size },
 		flush(cleanup) {
-			if (cleanup) for (const [first, item] of entries) if (!first.isConnected) remove(first, item)
+			for (const owner of pending) if (owner.isConnected) reconcile(owner)
+			pending.clear()
+			if (cleanup) for (const item of entries) if (!item.target.isConnected) remove(item)
 			if (changed) publish?.()
 			changed = false
 		},
@@ -1919,7 +2045,8 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	}
 
 	function layout(content) {
-		const marked = new Set(), used = new Set()
+		const marked = new Set()
+		if (!ledgerEnabled()) ledgers?.update(content, [])
 		if (ledgerEnabled() || treeEnabled()) {
 			// A background continuation shares the response group with earlier, already stored messages. Only this bubble's marker controls the fallback.
 			const message = content.closest('[data-slot="aui_assistant-message-root"]') || turnOf(content) || content
@@ -1932,11 +2059,9 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 			}
 			const steps = treeEnabled() && live.forContent(content, rows, starts)
 			if (rows.length) drawnTimestamps.set(rows.some(row => starts.get(row) !== null))
-			for (const run of runsOf(content, rows)) {
-				if (ledgerEnabled()) {
-					ledgers.render(content, run, used, !settled)
-					continue
-				}
+			const runs = runsOf(content, rows, ledgerEnabled())
+			if (ledgerEnabled()) ledgers.update(content, runs, !settled)
+			else for (const run of runs) {
 				const byStep = steps && run.every(row => steps.has(row))
 				const batches = byStep ? run.map(row => steps.get(row)) : settled ? run.map(row => starts.get(row)) : null
 				const grouped = batches?.every(Boolean)
@@ -1961,7 +2086,6 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 			}
 		}
 		if (!treeEnabled()) for (const icon of content.querySelectorAll(treeIcon)) icon.remove()
-		ledgers?.prune(content, used)
 		for (const row of content.querySelectorAll('[data-hermes-tree]')) if (!marked.has(row)) unmark(row)
 		for (const head of content.querySelectorAll(treeHead)) if (head.parentElement?.dataset.hermesTree !== 'first') head.remove()
 	}
@@ -1982,7 +2106,7 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 	}
 
 	function schedule() {
-		if (frameId === null && (dirty.size || focusChanged || cleanup)) frameId = win.requestAnimationFrame(flush)
+		if (frameId === null && (dirty.size || focusChanged || cleanup || ledgers?.pending)) frameId = win.requestAnimationFrame(flush)
 	}
 
 	function queueTurn(marker) {
@@ -2002,6 +2126,10 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 		for (const record of records) {
 			const target = record.target.nodeType === 1 ? record.target : record.target.parentElement
 			if (!target || target.closest('[data-hermes-ledger]')) continue
+			if (ledgerEnabled() && record.type === 'childList') {
+				if (target.matches(responseGroup)) ledgers.structure(target)
+				else if (target.matches(assistantRoot)) ledgers.structure(target.parentElement)
+			}
 			if (ledgers?.size && !cleanup && record.removedNodes.length && !target.closest(scope)) {
 				for (const node of record.removedNodes) {
 					if (node.nodeType === 1 && !node.isConnected && (node.matches(scope) || node.querySelector(scope))) { cleanup = true; break }
@@ -2974,7 +3102,7 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, tool activity ledgers and foldable trees, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.16.1',
+	version: '0.16.2',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences
