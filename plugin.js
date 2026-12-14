@@ -1216,6 +1216,13 @@ const commentBubble = 'M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.
 const toolWrench = 'M17.2 2.8a5.6 5.6 0 0 0 -7.3 7l-7 7a2.5 2.5 0 0 0 3.5 3.5l6.5 -6.5M17.2 2.8L14 6v3.5h3.5l3.2 -3.2a5.6 5.6 0 0 1 -.5 5'
 const clipboardOutline = 'M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2'
 const cornerPencil = 'M12 22l.7 -3.4l7 -7a1.9 1.9 0 0 1 2.7 2.7l-7 7z'
+const cornerPadlock = 'M17 16h5.5v5.5H17zM18 16v-2a1.75 1.75 0 1 1 3.5 0v2'
+const globeWithBadge = 'M21 12a9 9 0 1 0 -9 9M3.6 9h16.8M3.6 15h7.9M11.5 3a17 17 0 0 0 0 18M12.5 3a16.984 16.984 0 0 1 2.574 8.62'
+// Shorter grid lines leave room for the pointer tip at 14 px.
+const browserIcon = [
+	{ d: 'M21 12a9 9 0 1 0 -9 9M3.6 9h16.8M3.6 15h6.9M11.5 3a17 17 0 0 0 0 18M12.5 3Q14.3 6 14.8 9' },
+	{ d: 'M12.6 11.6l3.25 10.1 1.94 -3.55 3.8 3.83 1.42 -1.42 -3.8 -3.83 3.38 -1.74Z', style: { stroke: 'none', fill: 'currentColor' } }
+]
 const fileTextIcon = fileOutline + 'M9 9l1 0M9 13l6 0M9 17l6 0'
 const fileLinkIcon = [
 	{ d: fileOutline },
@@ -1253,11 +1260,11 @@ const ledgerIcons = {
 	memory: 'M15.5 13a3.5 3.5 0 0 0 -3.5 3.5v1a3.5 3.5 0 0 0 7 0v-1.8M8.5 13a3.5 3.5 0 0 1 3.5 3.5v1a3.5 3.5 0 0 1 -7 0v-1.8M17.5 16a3.5 3.5 0 0 0 0 -7h-.5M19 9.3v-2.8a3.5 3.5 0 0 0 -7 0M6.5 16a3.5 3.5 0 0 1 0 -7h.5M5 9.3v-2.8a3.5 3.5 0 0 1 7 0v10', // brain
 	session_search: 'M8 9h8M8 13h5M11.008 19.195l-3.008 1.805v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v4.5M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // message-search
 	// Web & browser
-	web_search: 'M21 12a9 9 0 1 0 -9 9M3.6 9h16.8M3.6 15h7.9M11.5 3a17 17 0 0 0 0 18M12.5 3a16.984 16.984 0 0 1 2.574 8.62M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // world-search
+	web_search: globeWithBadge + 'M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // world-search
 	web_extract: 'M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M3.6 9h16.8M3.6 15h16.8M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18', // world
 	x_search: xSearchIcon, // x-overlay
-	browser_exec: 'M4 8h16M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12M8 4v4', // browser
-	browser_vault: 'M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0M8 11v-4a4 4 0 1 1 8 0v4', // lock
+	browser_exec: browserIcon, // world-pointer
+	browser_vault: globeWithBadge + cornerPadlock, // world-lock
 	browser_cdp: 'M3 8h18M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2zM10 11l-3 3l3 3M14 11l3 3l-3 3', // browser-code
 	browser_dialog: 'M8 9h8M8 13h6M14 18h-1l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v4.5M19 22v.01M19 19a2.003 2.003 0 0 0 .914 -3.782a1.98 1.98 0 0 0 -2.414 .483', // message-question
 	// Agent & tools
@@ -1340,7 +1347,7 @@ const ledgerIcons = {
 	mcp__slack__slack_search_channels: 'M4 8h16M3 15h8M10 3l-4 18M17 3l-2 8M14 17.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0M20 20l2.5 2.5', // hash-search
 	mcp__slack__slack_search_emojis: 'M21 12a9 9 0 1 0 -9 9M9 10h.01M15 10h.01M9.5 15c.658 .672 1.56 1 2.5 1M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // mood-search
 	mcp__slack__slack_search_public: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6', // search
-	mcp__slack__slack_search_public_and_private: 'M2 9a6.9 6.9 0 1 0 13.8 0a6.9 6.9 0 1 0 -13.8 0M11.5 15.4L14.2 21M17 16h5.5v5.5H17zM18 16v-2a1.75 1.75 0 1 1 3.5 0v2', // search-badge
+	mcp__slack__slack_search_public_and_private: 'M2 9a6.9 6.9 0 1 0 13.8 0a6.9 6.9 0 1 0 -13.8 0M11.5 15.4L14.2 21' + cornerPadlock, // search-badge
 	mcp__slack__slack_search_users: 'M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0M6 21v-2a4 4 0 0 1 4 -4h1.5M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // user-search
 	mcp__slack__slack_send_message: 'M10 14l11 -11M21 3l-6.5 18a.55 .55 0 0 1 -1 0l-3.5 -7l-7 -3.5a.55 .55 0 0 1 0 -1l18 -6.5', // send
 	mcp__slack__slack_send_message_draft: 'M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415M16 5l3 3', // edit
