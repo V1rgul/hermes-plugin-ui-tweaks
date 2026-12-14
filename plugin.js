@@ -6,7 +6,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 /** Customize chat presentation without changing preview documents or stored messages. */
 const ID = 'hermes-wide-previews'
 const NAME = 'Hermes UI Tweaks'
-const defaultPreferences = { expandWorkedFor: true, expandToolCalls: true, toolLayout: 'ledger', foldFileEdits: true, tallerToolDetails: true, foldStatusStack: true, expandQueuedPrompts: true, expandQueuedPromptText: true, tallerPromptEditor: true, autoResync: true, fullWidth: true }
+const defaultPreferences = { expandWorkedFor: true, expandToolCalls: true, toolLayout: 'ledger', foldFileEdits: true, tallerToolDetails: true, foldStatusStack: true, expandQueuedPrompts: true, expandQueuedPromptText: true, tallerPromptEditor: true, autoResync: true, fullWidth: true, protectEscape: false }
 
 // Mirror the expanded tree's first row and branches, and the ledger's single row of equal items.
 const toolLayouts = [
@@ -417,6 +417,12 @@ function SettingsPage({ getPreferences, updatePreference }) {
 						description: 'Use each queued prompt’s native expanded text view, without opening a closed queue list.',
 						checked: preferences.expandQueuedPromptText,
 						onChange: change('expandQueuedPromptText')
+					}),
+					jsx(ToggleRow, {
+						label: 'Escape: keep replies running',
+						description: 'Use Escape to close menus and dialogs without stopping the reply. Use the Stop button to interrupt it.',
+						checked: preferences.protectEscape,
+						onChange: change('protectEscape')
 					})
 				]
 			}),
@@ -1889,11 +1895,14 @@ const PatchPreview = memo(function PatchPreview({ text }) {
 	}) })
 })
 
+function committedProps(element) {
+	if (element) return element[Object.keys(element).find(key => key.startsWith('__reactProps$'))]
+}
+
 // The SDK doesn't export loadFullToolOutput. Use the owning ToolEntry's Show all action, so Desktop handles the tile, profile, in-flight request and cache. Even a closed ToolDrawerBody receives its ToolEntryBody element.
 function savedOutput(row, part) {
 	if (!row.isConnected || !part.resultRowId) return null
-	const key = Object.keys(row).find(key => key.startsWith('__reactProps$'))
-	const body = row[key]?.children?.[1]?.props?.children?.props
+	const body = committedProps(row)?.children?.[1]?.props?.children?.props
 	const current = body?.part
 	return current?.resultRowId === part.resultRowId && current.toolCallId === part.toolCallId && current.toolName === part.toolName && typeof body.isTruncatedPreview === 'boolean' ? body : null
 }
@@ -3151,6 +3160,69 @@ function editingDraft(target) {
 	return (target.nodeType === 1 ? target : target.parentElement)?.closest('[data-slot="composer-rich-input"]')
 }
 
+function isEscape(event) {
+	return event.key === 'Escape' && !event.isComposing && event.keyCode !== 229
+}
+
+// These layers listen on window too, sometimes after the chat. Consume the key once and use their native dismissal actions instead of racing Stop.
+function handleProtectedEscape(event) {
+	if (event.defaultPrevented || (sdk.OVERLAY_SURFACE_SELECTOR && document.querySelector(sdk.OVERLAY_SURFACE_SELECTOR))) return
+	event.preventDefault()
+	const layouts = document.querySelector('[data-slot="layout-edit-card"]')
+	if (layouts) {
+		// ZoneEditor mounts beside Layouts, not inside it. Only Cancel follows Save & apply in its footer. Never click through to Done while editing a grid.
+		const grid = layouts.nextElementSibling
+		if (grid?.querySelector('input[type="number"][min="1"][max="8"]')) {
+			return grid.lastElementChild?.querySelector('input[placeholder] + button[data-variant="outline"] + button[data-variant="ghost"]')?.click()
+		}
+		return layouts.querySelector(':scope > header button[data-variant="outline"]')?.click()
+	}
+	const id = document.querySelector('[data-narrow-overlay]')?.dataset.narrowOverlay
+	if (id) {
+		window.dispatchEvent(new CustomEvent('hermes:pane-toggle-reveal', { detail: { id, mode: 'close' } }))
+		return
+	}
+	// Only the recording strip's cancel control precedes the waveform. Never stop or send a take, or touch a hidden tab.
+	const recording = document.querySelector('[data-slot="portal-dictation-strip"][data-status="recording"]:not([data-pane-hidden] *)')
+	if (recording && !document.querySelector('[data-slot="tooltip-content"]')) recording.querySelector('button:has(~ [data-slot="portal-dictation-waveform"])')?.click()
+}
+
+// The editor ignores defaultPrevented. Only stop propagation to its React handler when Escape would fall through to Stop.
+// Suggestions are portalled outside the dock, so check this editor’s own items, not another tile’s drawer or an empty result list.
+function protectEditorEscape(event) {
+	if (!isEscape(event)) return
+	const editor = editingDraft(event.target)
+	if (!editor) return
+	const banners = committedProps(editor.closest('[data-slot="composer-fade"]'))?.children
+	const root = committedProps(editor.closest('[data-slot="composer-root"]'))?.children
+	if (!Array.isArray(banners) || !Array.isArray(root)) return
+	if (banners.some(child => child?.props?.queueEdit || child?.props?.voiceActivityState?.status === 'recording')) return
+	if (root.some(child => child?.props?.kind && child.props.items?.length)) return
+	if (banners.some(child => child?.props?.busy)) {
+		event.stopPropagation()
+		handleProtectedEscape(event)
+	}
+}
+
+// The chat listener runs on window. Give local handlers first refusal, then mark the key handled before it reaches window.
+function protectChatEscape(event) {
+	if (!isEscape(event) || event.defaultPrevented) return
+	const active = document.activeElement
+	if (active?.isContentEditable || active?.closest('input, textarea, [data-terminal]')) return
+	// Hover can retarget Escape without moving focus while transcript text is selected. Protect every visible busy composer, not just the SDK's focused one.
+	if (!host.state.busy?.get()) {
+		const composers = document.querySelectorAll('[data-slot="composer-fade"]:not([data-pane-hidden] *)')
+		if (![...composers].some(el => committedProps(el)?.children?.some?.(child => child?.props?.busy))) return
+	}
+	handleProtectedEscape(event)
+}
+
+function setEscapeProtection(enabled) {
+	const listen = enabled ? 'addEventListener' : 'removeEventListener'
+	document[listen]('keydown', protectEditorEscape, true)
+	document[listen]('keydown', protectChatEscape)
+}
+
 // One mutation delivery can report a subtree and nodes inside it: search each covered subtree once.
 function outermost(roots) {
 	return [...roots].filter(root => {
@@ -4053,10 +4125,12 @@ export default {
 	id: ID,
 	name: NAME,
 	description: 'Full-width previews, tool activity ledgers and foldable trees, “Worked for”/tool/edit defaults, independent queue, prompt-text, and status-stack preferences, and resync of duplicated chat messages.',
-	version: '0.18.0',
+	version: '0.19.0',
 	register(ctx) {
 		let preferences = readPreferences(ctx.storage)
 		const getPreferences = () => preferences
+		setEscapeProtection(preferences.protectEscape)
+		ctx.onDispose(() => setEscapeProtection(false))
 		const styles = installWidePreviews(document, getPreferences)
 		ctx.onDispose(styles.dispose)
 		const tools = installToolDefaults(document, getPreferences)
@@ -4103,6 +4177,7 @@ export default {
 			if (key === 'fullWidth' || key === 'tallerToolDetails') styles.refresh()
 			if (key === 'toolLayout' || key === 'expandWorkedFor' || key === 'expandToolCalls' || key === 'foldFileEdits') tools.refresh()
 			if (key === 'autoResync') duplicates?.refresh()
+			if (key === 'protectEscape') setEscapeProtection(on)
 			if (key === 'foldStatusStack' || key === 'expandQueuedPrompts') status.refresh()
 			if (key === 'tallerPromptEditor' || key === 'expandQueuedPromptText') prompts.refresh()
 			if (['toolLayout', 'expandToolCalls', 'tallerToolDetails'].includes(key)) tree.refresh()

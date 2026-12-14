@@ -4,7 +4,7 @@ A small plugin for Hermes Desktop presentation preferences.
 
 ## Settings
 
-Open **Settings → Plugins → Hermes UI Tweaks**. The default layout is **Ledger**. All switches are enabled by default. Each group is a box under an icon heading: Desktop's own settings card in the redesigned shell, a bordered box in the classic one, with each switch beside its full-width description.
+Open **Settings → Plugins → Hermes UI Tweaks**. The default layout is **Ledger**. All switches except **Escape: keep replies running** are enabled by default. Each group is a box under an icon heading: Desktop's own settings card in the redesigned shell, a bordered box in the classic one, with each switch beside its full-width description.
 
 ### Conversation
 
@@ -32,6 +32,7 @@ Open **Settings → Plugins → Hermes UI Tweaks**. The default layout is **Ledg
 - **Status stack: fold by default** — Start the branch and activity drawer folded when no prompt is queued. Queue expansion is controlled separately below.
 - **Queued prompts: expand list by default** — Open the queue list when prompts are added or updated, revealing its drawer if necessary. Background-task and subagent results waiting in the queue do not open it. Works independently of status-stack folding.
 - **Queued prompts: expand long text by default** — Use each queued prompt’s native expanded text view, without opening a closed queue list.
+- **Escape: keep replies running** — Use Escape to close menus and dialogs without stopping the reply. Use the Stop button to interrupt it. **Off by default.**
 
 ## Installation or update
 

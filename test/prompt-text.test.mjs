@@ -112,6 +112,129 @@ async function expectTallEditBox(page, expected) {
 async function settings(page) { await page.evaluate(() => window.mountPluginSettings()); await page.getByRole('switch', { name: editorLabel }).waitFor() }
 async function settle(page) { await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))) }
 
+test('Escape protection survives reload, leaves local dismissals alone and restores both stop paths on disable or disposal', async () => {
+	const page = await fixture()
+	try {
+		await page.evaluate(() => {
+			const editor = document.querySelector('#main-composer')
+			editor.dataset.slot = 'composer-rich-input'
+			const root = document.createElement('form')
+			root.dataset.slot = 'composer-root'
+			const fade = document.createElement('div')
+			fade.dataset.slot = 'composer-fade'
+			editor.before(root)
+			root.append(fade)
+			fade.append(editor)
+			const state = window.chat = { busy: true, queueEdit: null, items: [], actions: [] }
+			window.pluginHost = { state: { busy: { get: () => state.busy } } }
+			root.__reactProps$fixture = { children: [null, { props: { kind: '/', items: state.items } }] }
+			fade.__reactProps$fixture = { children: [{ props: { get queueEdit() { return state.queueEdit } } }, { props: { get busy() { return state.busy } } }] }
+			// Desktop's delegated editor handler doesn't check defaultPrevented. Its window handler does.
+			root.onkeydown = event => {
+				if (event.key !== 'Escape') return
+				if (state.items.length) { state.items.pop(); state.actions.push('close suggestions') }
+				else if (state.queueEdit) { state.queueEdit = null; state.actions.push('cancel edit') }
+				else state.actions.push('editor stop')
+				event.preventDefault()
+			}
+			window.addEventListener('keydown', event => {
+				if (event.key === 'Escape' && !event.defaultPrevented && !document.activeElement.isContentEditable) state.actions.push('chat stop')
+			})
+		})
+		const toggle = page.getByRole('switch', { name: 'Escape: keep replies running' })
+		const editor = page.locator('#main-composer')
+		const pressBoth = async () => {
+			await editor.press('Escape')
+			await editor.blur()
+			await page.keyboard.press('Escape')
+			return page.evaluate(() => chat.actions.splice(0))
+		}
+		await activatePlugin(page, source)
+		await settings(page)
+		assert.deepEqual(await pressBoth(), ['editor stop', 'chat stop'])
+		await toggle.click()
+		assert.deepEqual(await pressBoth(), [])
+		await page.evaluate(() => chat.items.push('help'))
+		assert.deepEqual(await pressBoth(), ['close suggestions'])
+		await page.evaluate(() => { chat.queueEdit = { entryId: 'draft' } })
+		assert.deepEqual(await pressBoth(), ['cancel edit'])
+		await page.evaluate(() => window.disposePlugin())
+		assert.deepEqual(await pressBoth(), ['editor stop', 'chat stop'])
+		await activatePlugin(page, source)
+		await settings(page)
+		assert.deepEqual(await pressBoth(), [])
+		await toggle.click()
+		assert.deepEqual(await pressBoth(), ['editor stop', 'chat stop'])
+	} finally { await page.close() }
+})
+
+test('Escape protects the busy split even when another split holds focus or records dictation', async () => {
+	const page = await fixture({ protectEscape: true })
+	try {
+		await page.evaluate(() => {
+			// The SDK follows focus. Moving the pointer across a selection can route Escape to the other composer without moving focus.
+			window.pluginHost = { state: { busy: { get: () => false } } }
+			document.body.insertAdjacentHTML('beforeend', '<div data-composer-owner="working"><div data-slot="composer-fade"></div></div><div data-composer-owner="idle"></div>')
+			document.querySelector('[data-slot="composer-fade"]').__reactProps$fixture = { children: [null, { props: { busy: true } }] }
+			window.actions = []
+			window.addEventListener('keydown', event => {
+				if (event.key !== 'Escape' || event.defaultPrevented) return
+				event.preventDefault()
+				actions.push('stop reply')
+			})
+		})
+		await activatePlugin(page, source)
+		await page.keyboard.press('Escape')
+		assert.deepEqual(await page.evaluate(() => actions), [])
+		await page.evaluate(() => {
+			window.pluginHost.state.busy.get = () => true
+			const idle = document.querySelector('[data-composer-owner="idle"]')
+			idle.innerHTML = '<div data-slot="portal-dictation-strip" data-status="recording"><button>Cancel</button><span data-slot="portal-dictation-waveform"></span><button>Stop</button><button>Send</button></div>'
+			const cancel = () => actions.push('cancel recording')
+			idle.querySelector('button').onclick = cancel
+			const hidden = idle.cloneNode(true)
+			hidden.setAttribute('data-pane-hidden', '')
+			hidden.querySelector('button').onclick = () => actions.push('cancel hidden recording')
+			idle.before(hidden)
+			// The recording listener mounts after the busy chat, so merely letting the key through stops that chat first.
+			window.addEventListener('keydown', event => { if (event.key === 'Escape' && !event.defaultPrevented) cancel() })
+		})
+		await page.keyboard.press('Escape')
+		assert.deepEqual(await page.evaluate(() => actions), ['cancel recording'])
+	} finally { await page.close() }
+})
+
+test('Escape dismisses native layout and compact panels during a reply without reaching Stop', async () => {
+	const page = await fixture({ protectEscape: true })
+	try {
+		await page.evaluate(() => {
+			window.pluginHost = { state: { busy: { get: () => true } } }
+			window.actions = []
+			document.body.insertAdjacentHTML('beforeend', '<div data-slot="layout-edit-card"><header><button data-variant="ghost">Reset</button><button data-variant="outline">Done</button></header></div><div data-narrow-overlay="sessions" tabindex="0"></div>')
+			const done = document.querySelector('[data-variant="outline"]')
+			done.onclick = () => { actions.push('done'); done.closest('[data-slot]').remove() }
+			const grid = document.createElement('div')
+			grid.innerHTML = '<div><button>Columns</button><input type="number" min="1" max="8"></div><div></div><div><input placeholder="Name"><button data-variant="outline">Save</button><button data-variant="ghost">Cancel</button><span>3 zones</span></div>'
+			grid.querySelector('[data-variant="outline"]').onclick = () => actions.push('save grid')
+			grid.querySelector('[data-variant="ghost"]').onclick = () => { actions.push('cancel grid'); grid.remove() }
+			done.closest('[data-slot]').after(grid)
+			window.addEventListener('hermes:pane-toggle-reveal', ({ detail }) => {
+				if (detail.id === 'sessions' && detail.mode === 'close') actions.push('close chats')
+			})
+			window.addEventListener('keydown', event => {
+				if (event.key === 'Escape' && !event.defaultPrevented) actions.push('stop reply')
+			})
+		})
+		await activatePlugin(page, source)
+		await page.getByText('Columns', { exact: true }).press('Escape')
+		assert.deepEqual(await page.evaluate(() => actions.splice(0)), ['cancel grid'])
+		await page.getByText('Done', { exact: true }).press('Escape')
+		assert.deepEqual(await page.evaluate(() => actions), ['done'])
+		await page.locator('[data-narrow-overlay]').press('Escape')
+		assert.deepEqual(await page.evaluate(() => actions), ['done', 'close chats'])
+	} finally { await page.close() }
+})
+
 test('expands queued text and the prompt edit box while sent prompts stay folded', async () => {
 	const page = await fixture()
 	try {

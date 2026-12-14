@@ -319,7 +319,7 @@ test('settings group controls and show always-on features without a switch', asy
 		assert.equal(await timestampRow.locator('button, input, [role="switch"]').count(), 0)
 		assert.equal(await conversation.getByRole('switch', { name: 'Previews and cards: full width', exact: true }).count(), 1)
 		assert.equal(await conversation.getByRole('switch', { name: 'Duplicated messages: resync automatically', exact: true }).count(), 1)
-		assert.equal(await settings.getByRole('switch').count(), 10)
+		assert.equal(await settings.getByRole('switch').count(), 11)
 	} finally { await page.close() }
 })
 
@@ -332,13 +332,13 @@ test('settings groups sit in boxes: a bordered one in classic, Desktop\'s own ca
 			return { box: box.matches('[data-hermes-settings-card]') ? 'classic' : box.matches('.portal-card.global-settings-card') ? 'redesign' : null, rows: box.querySelectorAll('[role="switch"]').length, wrapper: section.parentElement.className }
 		}))
 		await showSettings(page)
-		assert.deepEqual(await boxes(), [{ box: 'classic', rows: 4, wrapper: '' }, { box: 'classic', rows: 3, wrapper: '' }, { box: 'classic', rows: 3, wrapper: '' }])
+		assert.deepEqual(await boxes(), [{ box: 'classic', rows: 4, wrapper: '' }, { box: 'classic', rows: 3, wrapper: '' }, { box: 'classic', rows: 4, wrapper: '' }])
 		// Timestamp help belongs inside the Tree choice, without an extra row divider.
 		assert.equal(await page.locator('[data-hermes-timestamps-row]').evaluate(row => getComputedStyle(row).borderTopWidth), '0px')
 		assert.equal(await page.locator('[data-hermes-settings-card] > :nth-child(2)').first().evaluate(row => getComputedStyle(row).borderTopWidth), '1px')
 		await page.evaluate(() => { window.pluginPortalShell = true })
 		await showSettings(page)
-		assert.deepEqual(await boxes(), [{ box: 'redesign', rows: 4, wrapper: 'global-settings-overview' }, { box: 'redesign', rows: 3, wrapper: 'global-settings-overview' }, { box: 'redesign', rows: 3, wrapper: 'global-settings-overview' }])
+		assert.deepEqual(await boxes(), [{ box: 'redesign', rows: 4, wrapper: 'global-settings-overview' }, { box: 'redesign', rows: 3, wrapper: 'global-settings-overview' }, { box: 'redesign', rows: 4, wrapper: 'global-settings-overview' }])
 		assert.equal(await page.locator('#plugin-settings section.portal-section.global-settings-section > .portal-section-head > h3 > svg').count(), 3)
 	} finally { await page.close() }
 })
