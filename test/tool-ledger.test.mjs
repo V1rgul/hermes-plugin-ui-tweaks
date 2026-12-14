@@ -148,6 +148,29 @@ test('Tree reuses the service and operation artwork, preserves status and restor
 	assert.equal(await glyph.isVisible(), true)
 })
 
+test('resource reads dim only the lower layers and file links keep their inset in Ledger and Tree', async t => {
+	const page = await fixture(t, 'reduce')
+	const names = ['mcp__myvitibot__list_resources', 'mcp__myvitibot__read_resource', 'mcp__slack__read_resource', 'mcp__slack__slack_get_file_upload_url', 'kanban_attach_url']
+	await page.evaluate(names => { window.drawTools(names); window.mountPluginSettings() }, names)
+	const artwork = selector => page.locator(selector).evaluateAll(icons => icons.map(svg => [...svg.querySelectorAll('path')].map(path => ({
+		d: path.getAttribute('d'), opacity: getComputedStyle(path).opacity, width: getComputedStyle(path).strokeWidth, transform: path.getAttribute('transform')
+	}))))
+	await page.locator('[data-hl-tool=kanban_attach_url]').waitFor()
+	const actions = await artwork('[data-hl-tool] > svg')
+	const [list, read, slackRead, upload, attachment] = actions
+	assert.deepEqual(list.map(layer => layer.opacity), ['1', '1'])
+	assert.deepEqual(read.map(layer => layer.opacity), ['1', '0.3'])
+	assert.deepEqual(read.map(layer => layer.d), list.map(layer => layer.d))
+	assert.deepEqual(slackRead, read)
+	assert.deepEqual(upload, attachment)
+	assert.ok(upload[1].transform && parseFloat(upload[1].width) < parseFloat(upload[0].width))
+	await page.locator('[data-hl-family=slack]').click()
+	assert.deepEqual(await artwork('.hl-operation > svg'), [slackRead, upload])
+	await page.getByRole('radio', { name: 'Tree', exact: true }).check()
+	await page.locator('[data-hermes-tree-icon=kanban_attach_url]').waitFor()
+	assert.deepEqual(await artwork('[data-hermes-tree-icon] > svg:last-child'), actions)
+})
+
 test('tool counters are compact, distinct and accessible even for extensions without custom artwork', async t => {
 	const page = await fixture(t)
 	const names = ['terminal', 'search_files', 'hindsight_recall', 'hindsight_reflect', 'mcp__example__read_resource', 'mcp__example__unexpected', 'future_tool', 'another_tool']
@@ -156,9 +179,9 @@ test('tool counters are compact, distinct and accessible even for extensions wit
 	await tools.last().waitFor()
 	assert.deepEqual(await tools.allTextContents(), names.map(() => '1'))
 	assert.deepEqual(await tools.evaluateAll(buttons => buttons.map(button => button.title)), names.map(name => `${name} · 1`))
-	const paths = await tools.locator('svg path').evaluateAll(nodes => nodes.map(node => node.getAttribute('d')))
-	assert.equal(paths.length, names.length)
-	assert.equal(new Set(paths.slice(0, -1)).size, names.length - 1)
+	const icons = await tools.locator('svg').evaluateAll(nodes => nodes.map(node => node.innerHTML))
+	assert.equal(icons.length, names.length)
+	assert.equal(new Set(icons.slice(0, -1)).size, names.length - 1)
 	await page.getByRole('button', { name: 'another_tool · 1' }).click()
 	assert.match(await page.locator('.hl-level').innerText(), /request 7/)
 	await page.getByRole('button', { name: 'future_tool · 1' }).click()

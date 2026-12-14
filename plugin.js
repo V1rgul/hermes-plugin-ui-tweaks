@@ -1183,7 +1183,7 @@ export function ledgerSummary(calls) {
 	return { groups, files, attempts, resolved }
 }
 
-// Only the selected Tabler outlines travel with the single-file plugin. The same geometry in both shells avoids SDK aliases that draw identical icons.
+// Inline Tabler outlines and custom variants keep the same geometry in both shells, independent of SDK aliases.
 /* @tabler/icons 3.49.0 · https://tabler.io/icons
 MIT License
 
@@ -1207,18 +1207,42 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
+// Share silhouettes between actions. Only icons with a separately styled inset need multiple paths.
+const fileOutline = 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2'
+const canvasOutline = 'M2 4H22M4 4V19H20V4M2 19H22M9 19L7 22M15 19L17 22'
+const slackGrid = 'M10 21H5a2 2 0 0 1 -2 -2V5a2 2 0 0 1 2 -2H19a2 2 0 0 1 2 2v3M3 9H15M9 3V21'
+const slackRow = 'M3 4H21V10H3zM8 4V10M15 4V10'
+const commentBubble = 'M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1'
+const toolWrench = 'M17.2 2.8a5.6 5.6 0 0 0 -7.3 7l-7 7a2.5 2.5 0 0 0 3.5 3.5l6.5 -6.5M17.2 2.8L14 6v3.5h3.5l3.2 -3.2a5.6 5.6 0 0 1 -.5 5'
+const clipboardOutline = 'M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2'
+const cornerPencil = 'M12 22l.7 -3.4l7 -7a1.9 1.9 0 0 1 2.7 2.7l-7 7z'
+const fileTextIcon = fileOutline + 'M9 9l1 0M9 13l6 0M9 17l6 0'
+const fileLinkIcon = [
+	{ d: fileOutline },
+	{ d: 'M0 0C0 -2 -1.65 -2.2 -3.1 -2.2a2.2 2.2 0 0 0 0 4.4C-1.65 2.2 0 2 0 0C0 -2 1.65 -2.2 3.1 -2.2a2.2 2.2 0 0 1 0 4.4C1.65 2.2 0 2 0 0Z', transform: 'translate(12 12.35) rotate(45)', style: { strokeWidth: 1.7 } }
+]
+const resourceTop = { d: 'M12 3L2.5 8L12 13L21.5 8Z' }
+const resourceLayers = { d: 'M2.5 12.25L12 17.25L21.5 12.25M2.5 16.5L12 21.5L21.5 16.5' }
+const resourceStack = [resourceTop, resourceLayers]
+const resourceRead = [resourceTop, { ...resourceLayers, style: { opacity: 0.3 } }]
+// Anchor the lens cutout to the SVG view box, not the X's own bounds. No mask IDs to collide across calls.
+const xSearchIcon = [
+	{ d: 'M4 4l11.733 16h4.267l-11.733 -16l-4.267 0M4 20l6.768 -6.768m2.46 -2.46l6.772 -6.772', style: { clipPath: "view-box path(evenodd, 'M0 0H24V24H0ZM11.5 17.4a5.9 5.9 0 1 0 11.8 0a5.9 5.9 0 1 0 -11.8 0Z')" } },
+	{ d: 'M13.75 17.4a3.65 3.65 0 1 0 7.3 0a3.65 3.65 0 1 0 -7.3 0M20 20L22.5 22.5' }
+]
+
 const ledgerIcons = {
 	// Code & files
-	terminal: 'M8 9l3 3l-3 3M13 15l3 0M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12', // terminal-2
+	terminal: 'M4 5l7 7l-7 7M13 19h8', // wide-prompt
 	process_manage: 'M3 12h4l3 8l4 -16l3 8h4', // activity
 	execute_code: 'M7 8l-4 4l4 4M17 8l4 4l-4 4M14 4l-4 16', // code
-	read_file: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M9 9l1 0M9 13l6 0M9 17l6 0', // file-text
-	search_files: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6', // search
-	patch: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M12 10l0 4M10 12l4 0M10 17l4 0', // file-diff
+	read_file: fileTextIcon, // file-text
+	search_files: 'M11 19h-6a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2.5M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // folder-search
+	patch: 'M14 3v4a1 1 0 0 0 1 1h4M10 21H7a2 2 0 0 1 -2 -2V5a2 2 0 0 1 2 -2h7l5 5v3M8 12h5M13 17.5h9M17.5 13v9', // patch-corner
 	write_file: 'M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4M13.5 6.5l4 4', // pencil
 	// Skills & memory
 	skill_view: 'M3 19a9 9 0 0 1 9 0a9 9 0 0 1 9 0M3 6a9 9 0 0 1 9 0a9 9 0 0 1 9 0M3 6l0 13M12 6l0 13M21 6l0 13', // book
-	skill_manage: 'M19 4v16h-12a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12M19 16h-12a2 2 0 0 0 -2 2M9 8h6', // book-2
+	skill_manage: 'M3 19a9 9 0 0 1 8 0M3 6a9 9 0 0 1 9 0a9 9 0 0 1 9 0v3M3 6v13M12 6v8' + cornerPencil, // open-book-edit
 	skills_list: 'M5 5a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -14M9 5a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1l0 -14M5 8h4M9 16h4M13.803 4.56l2.184 -.53c.562 -.135 1.133 .19 1.282 .732l3.695 13.418a1.02 1.02 0 0 1 -.634 1.219l-.133 .041l-2.184 .53c-.562 .135 -1.133 -.19 -1.282 -.732l-3.695 -13.418a1.02 1.02 0 0 1 .634 -1.219l.133 -.041M14 9l4 -1M16 16l3.923 -.98', // books
 	hindsight_reflect: 'M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6', // sparkles
 	hindsight_recall: 'M12 8l0 4l2 2M3.05 11a9 9 0 1 1 .5 4m-.5 5v-5h5', // history
@@ -1229,12 +1253,12 @@ const ledgerIcons = {
 	memory: 'M15.5 13a3.5 3.5 0 0 0 -3.5 3.5v1a3.5 3.5 0 0 0 7 0v-1.8M8.5 13a3.5 3.5 0 0 1 3.5 3.5v1a3.5 3.5 0 0 1 -7 0v-1.8M17.5 16a3.5 3.5 0 0 0 0 -7h-.5M19 9.3v-2.8a3.5 3.5 0 0 0 -7 0M6.5 16a3.5 3.5 0 0 1 0 -7h.5M5 9.3v-2.8a3.5 3.5 0 0 1 7 0v10', // brain
 	session_search: 'M8 9h8M8 13h5M11.008 19.195l-3.008 1.805v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v4.5M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // message-search
 	// Web & browser
-	web_search: 'M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M3.6 9h16.8M3.6 15h16.8M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18', // world
-	web_extract: 'M21 12a9 9 0 1 0 -9 9M3.6 9h16.8M3.6 15h8.4M11.578 3a17 17 0 0 0 0 18M12.5 3c1.719 2.755 2.5 5.876 2.5 9M18 14v7m-3 -3l3 3l3 -3', // world-download
-	x_search: 'M4 4l11.733 16h4.267l-11.733 -16l-4.267 0M4 20l6.768 -6.768m2.46 -2.46l6.772 -6.772', // brand-x
+	web_search: 'M21 12a9 9 0 1 0 -9 9M3.6 9h16.8M3.6 15h7.9M11.5 3a17 17 0 0 0 0 18M12.5 3a16.984 16.984 0 0 1 2.574 8.62M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // world-search
+	web_extract: 'M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M3.6 9h16.8M3.6 15h16.8M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18', // world
+	x_search: xSearchIcon, // x-overlay
 	browser_exec: 'M4 8h16M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12M8 4v4', // browser
 	browser_vault: 'M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0M8 11v-4a4 4 0 1 1 8 0v4', // lock
-	browser_cdp: 'M4 8h16M12.5 20h-6.5a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v7M8 4v4M16 22l5 -5M21 21.5v-4.5h-4.5', // browser-share
+	browser_cdp: 'M3 8h18M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2zM10 11l-3 3l3 3M14 11l3 3l-3 3', // browser-code
 	browser_dialog: 'M8 9h8M8 13h6M14 18h-1l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v4.5M19 22v.01M19 19a2.003 2.003 0 0 0 .914 -3.782a1.98 1.98 0 0 0 -2.414 .483', // message-question
 	// Agent & tools
 	delegate_task: 'M10 13a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M8 21v-1a2 2 0 0 1 2 -2h4a2 2 0 0 1 2 2v1M15 5a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M17 10h2a2 2 0 0 1 2 2v1M5 5a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M3 13v-1a2 2 0 0 1 2 -2h2', // users-group
@@ -1243,10 +1267,10 @@ const ledgerIcons = {
 	cronjob_manage: 'M21 12a9 9 0 1 0 -9.002 9M17.001 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M19.001 15.5v1.5M19.001 21v1.5M22.032 17.25l-1.299 .75M17.27 20l-1.3 .75M15.97 17.25l1.3 .75M20.733 20l1.3 .75M12 7v5l2 2', // clock-cog
 	manage_catalog: 'M7 16.5l-5 -3l5 -3l5 3v5.5l-5 3l0 -5.5M2 13.5v5.5l5 3M7 16.545l5 -3.03M17 16.5l-5 -3l5 -3l5 3v5.5l-5 3l0 -5.5M12 19l5 3M17 16.5l5 -3M12 13.5v-5.5l-5 -3l5 -3l5 3v5.5M7 5.03v5.455M12 8l5 -3', // packages
 	manage_connections: 'M7 12l5 5l-1.5 1.5a3.536 3.536 0 1 1 -5 -5l1.5 -1.5M17 12l-5 -5l1.5 -1.5a3.536 3.536 0 1 1 5 5l-1.5 1.5M3 21l2.5 -2.5M18.5 5.5l2.5 -2.5M10 11l-2 2M13 14l-2 2', // plug-connected
-	tool_call: 'M7 10h3v-3l-3.5 -3.5a6 6 0 0 1 8 8l6 6a2 2 0 0 1 -3 3l-6 -6a6 6 0 0 1 -8 -8l3.5 3.5', // tool
-	tool_describe: 'M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M12 9h.01M11 12h1v4h1', // info-circle
+	tool_call: 'M17.2 2.8a5.6 5.6 0 0 0 -7.3 7l-7 7a2.5 2.5 0 0 0 3.5 3.5l7 -7a5.6 5.6 0 0 0 7.3 -7L17.5 9.5H14V6z', // wrench-plain
+	tool_describe: toolWrench + 'M15 14h7M12 18h10M12 22h7', // wrench-details
 	tool_search: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6M8 8l-2 2l2 2M12 8l2 2l-2 2', // zoom-code
-	hermes_tool_search: 'M3 21h4l13 -13a1.5 1.5 0 0 0 -4 -4l-13 13v4M14.5 5.5l4 4M12 8l-5 -5l-4 4l5 5M7 8l-1.5 1.5M16 12l5 5l-4 4l-5 -5M16 17l-1.5 1.5', // tools
+	hermes_tool_search: toolWrench + 'M13.5 17a3.75 3.75 0 1 0 7.5 0a3.75 3.75 0 1 0 -7.5 0M20 19.7l2.5 2.5', // wrench-search
 	setup_beat: 'M19.5 13.572l-7.5 7.428l-2.896 -2.868m-6.117 -8.104a5 5 0 0 1 9.013 -3.022a5 5 0 1 1 7.5 6.572M3 13h2l2 3l2 -6l1 3h3', // heartbeat
 	show_tip: 'M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3M9.7 17l4.6 0', // bulb
 	gui_tour: 'M3 19a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M19 7a2 2 0 1 0 0 -4a2 2 0 0 0 0 4M11 19h5.5a3.5 3.5 0 0 0 0 -7h-8a3.5 3.5 0 0 1 0 -7h4.5', // route
@@ -1256,9 +1280,9 @@ const ledgerIcons = {
 	drive_preview: 'M7.904 17.563a1.2 1.2 0 0 0 2.228 .308l2.09 -3.093l4.907 4.907a1.067 1.067 0 0 0 1.509 0l1.047 -1.047a1.067 1.067 0 0 0 0 -1.509l-4.907 -4.907l3.113 -2.09a1.2 1.2 0 0 0 -.309 -2.228l-13.582 -3.904l3.904 13.563', // pointer
 	annotate_preview: 'M3 19h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4M12.5 5.5l4 4M4.5 13.5l4 4M21 15v4h-8l4 -4l4 0', // highlight
 	focus_pane: 'M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M4 8v-2a2 2 0 0 1 2 -2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2 -2v-2', // focus-centered
-	close_terminal: 'M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14M9 9l6 6m0 -6l-6 6', // square-x
-	read_terminal: 'M5 7l5 5l-5 5M12 19l7 0', // terminal
-	read_window_below: 'M8 6a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8M16 16v2a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2h2', // layers-subtract
+	close_terminal: 'M11 20H5a2 2 0 0 1 -2 -2V6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v5M7 9l3 3l-3 3M15 15l6 6M21 15l-6 6', // terminal-close
+	read_terminal: 'M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2zM7 8l2.5 2.5L7 13M13 11h4M7 16h10', // terminal-lines
+	read_window_below: 'M8 5a2 2 0 0 1 2 -2h9a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-9a2 2 0 0 1 -2 -2zM8 7h13M5 9H4a1 1 0 0 0 -1 1v9a2 2 0 0 0 2 2h10a1 1 0 0 0 1 -1v-1', // windows
 	set_theme: 'M12 21a9 9 0 0 1 0 -18c4.97 0 9 3.582 9 8c0 1.06 -.474 2.078 -1.318 2.828c-.844 .75 -1.989 1.172 -3.182 1.172h-2.5a2 2 0 0 0 -1 3.75a1.3 1.3 0 0 1 -1 2.25M7.5 10.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M11.5 7.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M15.5 10.5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0', // palette
 	computer_use: 'M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10M7 20h10M9 16v4M15 16v4', // device-desktop
 	// Media
@@ -1268,62 +1292,62 @@ const ledgerIcons = {
 	video_generate: 'M15 10l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -1.447 .894l-4.553 -2.276v-4M3 8a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8', // video
 	video_analyze: 'M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12M8 4l0 16M16 4l0 16M4 8l4 0M4 16l4 0M4 12l16 0M16 8l4 0M16 16l4 0', // movie
 	xai_video_edit: 'M4 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M14 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M9.15 14.85l8.85 -10.85M6 4l8.85 10.85', // cut
-	xai_video_extend: 'M15 10l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -1.447 .894l-4.553 -2.276v-4M3 8a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8M7 12l4 0M9 10l0 4', // video-plus
+	xai_video_extend: 'M10 19H4a1 1 0 0 1 -1 -1V6a1 1 0 0 1 1 -1h15a1 1 0 0 1 1 1v4M3 9H20M8 5v4M14 5v4M3 15h7M8 15v4M13 17h9M17.5 12.5v9', // film-extend
 	// Kanban
-	kanban_create: 'M9 12h6M12 9v6M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14', // square-plus
+	kanban_create: clipboardOutline + 'M8.6 14H15.4M12 10.6V17.4', // clip-add
 	kanban_list: 'M9 6l11 0M9 12l11 0M9 18l11 0M5 6l0 .01M5 12l0 .01M5 18l0 .01', // list
-	kanban_show: 'M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2M9 12h6M9 16h6', // clipboard-text
+	kanban_show: clipboardOutline + 'M9 12h6M9 16h6', // clipboard-text
 	kanban_schedule: 'M11.795 21h-6.795a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v4M14 18a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M15 3v4M7 3v4M3 11h16M18 16.496v1.504l1 1', // calendar-time
 	kanban_block: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M5.7 5.7l12.6 12.6', // ban
 	kanban_unblock: 'M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -6M11 16a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M8 11v-5a4 4 0 0 1 8 0', // lock-open
 	kanban_complete: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M9 12l2 2l4 -4', // circle-check
-	kanban_comment: 'M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1', // message-circle
+	kanban_comment: commentBubble, // message-circle
 	kanban_heartbeat: 'M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1l0 -10M7 20h10M9 16v4M15 16v4M7 10h2l2 3l2 -6l1 3h3', // heart-rate-monitor
-	kanban_link: 'M9 15l6 -6M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463', // link
-	kanban_request_changes: 'M4 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M4 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M16 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M6 8l0 8M11 6h5a2 2 0 0 1 2 2v8M14 9l-3 -3l3 -3', // git-pull-request
+	kanban_link: 'M3 3h7v7H3zM14 14h7v7h-7zM6.5 10v5.5a2 2 0 0 0 2 2H14', // tasks-joined
+	kanban_request_changes: 'M10 21H6a2 2 0 0 1 -2 -2V7a2 2 0 0 1 2 -2h2M16 5h2a2 2 0 0 1 2 2v1M9 3h6v4H9zM8 12h5' + cornerPencil, // clipboard-edit
 	kanban_request_review: 'M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h4.5m7.5 -10v-4a2 2 0 0 0 -2 -2h-2M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // clipboard-search
 	kanban_attach: 'M15 7l-6.5 6.5a1.5 1.5 0 0 0 3 3l6.5 -6.5a3 3 0 0 0 -6 -6l-6.5 6.5a4.5 4.5 0 0 0 9 9l6.5 -6.5', // paperclip
-	kanban_attach_url: 'M9 15l6 -6M11 6l.463 -.536a5 5 0 0 1 7.072 0a4.993 4.993 0 0 1 -.001 7.072M12.603 18.534a5.07 5.07 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463M16 19h6M19 16v6', // link-plus
+	kanban_attach_url: fileLinkIcon, // file-url
 	kanban_attachments: 'M15 3v4a1 1 0 0 0 1 1h4M18 17h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h4l5 5v7a2 2 0 0 1 -2 2M16 17v2a2 2 0 0 1 -2 2h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h2', // files
 	// Generic connector operations
 	connector__get: 'M12 5l0 14M18 13l-6 6M6 13l6 6', // arrow-down
 	connector__post: 'M12 5l0 14M18 11l-6 -6M6 11l6 -6', // arrow-up
 	connector__search_operations: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6', // search
-	connector__list_resources: 'M9 6l11 0M9 12l11 0M9 18l11 0M5 6l0 .01M5 12l0 .01M5 18l0 .01', // list
-	connector__read_resource: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M9 9l1 0M9 13l6 0M9 17l6 0', // file-text
+	connector__list_resources: resourceStack, // stack-three
+	connector__read_resource: resourceRead, // stack-selected
 	// Slack
-	mcp__slack__list_resources: 'M12 6l-8 4l8 4l8 -4l-8 -4M4 14l8 4l8 -4', // stack
-	mcp__slack__read_resource: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M9 17h6M9 13h6', // file-description
-	mcp__slack__slack_add_list_comment: 'M8 9h8M8 13h6M12.01 18.594l-4.01 2.406v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v5.5M16 19h6M19 16v6', // message-plus
-	mcp__slack__slack_add_list_record: 'M20 6v4a1 1 0 0 1 -1 1h-14a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h14a1 1 0 0 1 1 1M12 15l0 4M14 17l-4 0', // row-insert-bottom
+	mcp__slack__list_resources: resourceStack, // stack-three
+	mcp__slack__read_resource: resourceRead, // stack-selected
+	mcp__slack__slack_add_list_comment: commentBubble + 'M8 11.6h8M12 7.6v8', // round-add
+	mcp__slack__slack_add_list_record: slackRow + 'M8 17.5h8M12 13.5v8', // one-row-add
 	mcp__slack__slack_add_reaction: 'M20.985 12.528a9 9 0 1 0 -8.45 8.456M16 19h6M19 16v6M9 10h.01M15 10h.01M9.5 15c.658 .64 1.56 1 2.5 1s1.842 -.36 2.5 -1', // mood-plus
-	mcp__slack__slack_complete_file_upload: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M9 15l2 2l4 -4', // file-check
-	mcp__slack__slack_create_canvas: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M12 11l0 6M9 14l6 0', // file-plus
-	mcp__slack__slack_create_conversation: 'M21 14l-3 -3h-7a1 1 0 0 1 -1 -1v-6a1 1 0 0 1 1 -1h9a1 1 0 0 1 1 1v10M14 15v2a1 1 0 0 1 -1 1h-7l-3 3v-10a1 1 0 0 1 1 -1h2', // messages
-	mcp__slack__slack_create_list: 'M12.5 21h-7.5a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v7.5M3 10h18M10 3v18M16 19h6M19 16v6', // table-plus
-	mcp__slack__slack_get_file_upload_url: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M12 11v6M9.5 13.5l2.5 -2.5l2.5 2.5', // file-upload
+	mcp__slack__slack_complete_file_upload: fileOutline + 'M9 15l2 2l4 -4', // file-check
+	mcp__slack__slack_create_canvas: canvasOutline + 'M8 12h8M12 8v8', // board-plus
+	mcp__slack__slack_create_conversation: 'M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12M12 7.5v7M8.5 11h7', // chat-new
+	mcp__slack__slack_create_list: slackGrid + 'M13 17.5H22M17.5 13V22', // grid-create
+	mcp__slack__slack_get_file_upload_url: fileLinkIcon, // file-url
 	mcp__slack__slack_get_reactions: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M9 10l.01 0M15 10l.01 0M9.5 15a3.5 3.5 0 0 0 5 0', // mood-smile
 	mcp__slack__slack_list_channel_members: 'M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2M16 3.13a4 4 0 0 1 0 7.75M21 21v-2a4 4 0 0 0 -3 -3.85', // users
 	mcp__slack__slack_list_user_channels: 'M5 9l14 0M5 15l14 0M11 4l-4 16M17 4l-4 16', // hash
-	mcp__slack__slack_read_canvas: 'M8 19h-3a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v11a1 1 0 0 1 -1 1M11 17a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v1a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -1', // chalkboard
+	mcp__slack__slack_read_canvas: canvasOutline + 'M7 8h10M7 12h10M7 16h6', // board-read
 	mcp__slack__slack_read_channel: 'M8 9h8M8 13h6M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12', // message
-	mcp__slack__slack_read_file: 'M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2M12 17v-6M9.5 14.5l2.5 2.5l2.5 -2.5', // file-download
+	mcp__slack__slack_read_file: fileTextIcon, // file-text
 	mcp__slack__slack_read_list: 'M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14M3 10h18M10 3v18', // table
-	mcp__slack__slack_read_list_comments: 'M12 11v.01M8 11v.01M16 11v.01M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3l12 0', // message-dots
-	mcp__slack__slack_read_thread: 'M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12M11 8l-3 3l3 3M16 11h-8', // message-reply
+	mcp__slack__slack_read_list_comments: commentBubble + 'M8 12h.05M12 12h.05M16 12h.05', // round-read
+	mcp__slack__slack_read_thread: 'M21 14l-3 -3h-7a1 1 0 0 1 -1 -1v-6a1 1 0 0 1 1 -1h9a1 1 0 0 1 1 1v10M14 15v2a1 1 0 0 1 -1 1h-7l-3 3v-10a1 1 0 0 1 1 -1h2', // messages
 	mcp__slack__slack_read_user_profile: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M9 10a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M6.168 18.849a4 4 0 0 1 3.832 -2.849h4a4 4 0 0 1 3.834 2.855', // user-circle
-	mcp__slack__slack_schedule_message: 'M20.943 13.016a9 9 0 1 0 -8.915 7.984M16 22l5 -5M21 21.5v-4.5h-4.5M12 7v5l2 2', // clock-share
-	mcp__slack__slack_search_channels: 'M15 13v4M13 15h4M10 15a5 5 0 1 0 10 0a5 5 0 1 0 -10 0M22 22l-3 -3M6 18h-1a2 2 0 0 1 -2 -2v-1M3 11v-1M3 6v-1a2 2 0 0 1 2 -2h1M10 3h1M15 3h1a2 2 0 0 1 2 2v1', // zoom-in-area
+	mcp__slack__slack_schedule_message: 'M11 18l-4 3v-3H5a2 2 0 0 1 -2 -2V6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v4M7 9h6M13 17a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0M17.5 14.5V17l1.5 1', // message-clock
+	mcp__slack__slack_search_channels: 'M4 8h16M3 15h8M10 3l-4 18M17 3l-2 8M14 17.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0M20 20l2.5 2.5', // hash-search
 	mcp__slack__slack_search_emojis: 'M21 12a9 9 0 1 0 -9 9M9 10h.01M15 10h.01M9.5 15c.658 .672 1.56 1 2.5 1M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // mood-search
 	mcp__slack__slack_search_public: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6', // search
-	mcp__slack__slack_search_public_and_private: 'M11.5 21h-4.5a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2h10M8 11v-4a4 4 0 1 1 8 0v4M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // lock-search
+	mcp__slack__slack_search_public_and_private: 'M2 9a6.9 6.9 0 1 0 13.8 0a6.9 6.9 0 1 0 -13.8 0M11.5 15.4L14.2 21M17 16h5.5v5.5H17zM18 16v-2a1.75 1.75 0 1 1 3.5 0v2', // search-badge
 	mcp__slack__slack_search_users: 'M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0M6 21v-2a4 4 0 0 1 4 -4h1.5M15 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M20.2 20.2l1.8 1.8', // user-search
 	mcp__slack__slack_send_message: 'M10 14l11 -11M21 3l-6.5 18a.55 .55 0 0 1 -1 0l-3.5 -7l-7 -3.5a.55 .55 0 0 1 0 -1l18 -6.5', // send
 	mcp__slack__slack_send_message_draft: 'M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415M16 5l3 3', // edit
-	mcp__slack__slack_update_canvas: 'M20 17v-12c0 -1.121 -.879 -2 -2 -2s-2 .879 -2 2v12l2 2l2 -2M16 7h4M18 19h-13a2 2 0 1 1 0 -4h4a2 2 0 1 0 0 -4h-3', // writing
-	mcp__slack__slack_update_list: 'M12 21h-7a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v7M3 10h18M10 3v18M17.001 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M19.001 15.5v1.5M19.001 21v1.5M22.032 17.25l-1.299 .75M17.27 20l-1.3 .75M15.97 17.25l1.3 .75M20.733 20l1.3 .75', // table-options
-	mcp__slack__slack_update_list_comment: 'M8 9h8M8 13h6M12.031 18.581l-4.031 2.419v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v5M17.001 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M19.001 15.5v1.5M19.001 21v1.5M22.032 17.25l-1.299 .75M17.27 20l-1.3 .75M15.97 17.25l1.3 .75M20.733 20l1.3 .75', // message-cog
-	mcp__slack__slack_update_list_record: 'M3 5a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14M9 3l-6 6M14 3l-7 7M19 3l-7 7M21 6l-4 4M3 10h18M10 10v11', // table-row
+	mcp__slack__slack_update_canvas: canvasOutline + 'M8 16h2.7l6 -6a1.91 1.91 0 0 0 -2.7 -2.7l-6 6z', // board-edit
+	mcp__slack__slack_update_list: slackGrid + cornerPencil, // grid-edit
+	mcp__slack__slack_update_list_comment: commentBubble + 'M8.2 15.5l.15 -2.75 5.85 -5.6a1.88 1.88 0 0 1 2.6 2.7l-5.8 5.6z', // round-edit
+	mcp__slack__slack_update_list_record: slackRow + 'M6.5 21l.5 -3 8 -5.3a1.7 1.7 0 0 1 2 2.8L9 21z', // one-row-edit
 	// Other integrations
 	discord: 'M8 9h8M8 13h6M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12', // message
 	discord_admin: 'M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3', // shield
@@ -1417,7 +1441,8 @@ function ledgerIcon(name) {
 function ledgerPath(path, className) {
 	return jsx('svg', {
 		className, 'aria-hidden': true, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2,
-		strokeLinecap: 'round', strokeLinejoin: 'round', children: jsx('path', { d: path })
+		strokeLinecap: 'round', strokeLinejoin: 'round',
+		children: Array.isArray(path) ? path.map(layer => jsx('path', layer, layer.d)) : jsx('path', { d: path })
 	})
 }
 
@@ -2793,12 +2818,16 @@ function paintTreeIcon(row) {
 	icon.dataset.hermesTreeIcon = name
 	icon.setAttribute('aria-hidden', 'true')
 	icon.title = name
-	function appendPath(d) {
+	function appendPath(artwork) {
 		const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
 		svg.setAttribute('viewBox', '0 0 24 24')
-		const path = doc.createElementNS(svg.namespaceURI, 'path')
-		path.setAttribute('d', d)
-		svg.append(path)
+		for (const { d, transform, style } of Array.isArray(artwork) ? artwork : [{ d: artwork }]) {
+			const path = doc.createElementNS(svg.namespaceURI, 'path')
+			path.setAttribute('d', d)
+			if (transform) path.setAttribute('transform', transform)
+			if (style) Object.assign(path.style, style)
+			svg.append(path)
+		}
 		icon.append(svg)
 	}
 	const family = toolFamily(name)
