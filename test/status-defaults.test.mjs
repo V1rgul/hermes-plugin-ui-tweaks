@@ -26,6 +26,7 @@ function nativeFixture({ scope = ['local', 'default', 'default', 'chat-a'], coll
 	const listeners = new Set()
 	window.pluginHost = { state: { focusedStoredSessionId: { listen(fn) { listeners.add(fn); return () => listeners.delete(fn) } } } }
 	window.focusListenerCount = () => listeners.size
+	window.focusSession = id => { for (const listener of listeners) listener(id) }
 	const root = document.createElement('section')
 	root.dataset.slot = 'composer-dock'
 	root.innerHTML = '<div class="status-drawer" id="activity"><div data-slot="composer-status-stack"><input value="retained activity"></div></div><div data-slot="composer-root"><button type="button" data-slot="status-drawer-toggle" aria-controls="activity coding"><span>Grip</span></button><div class="status-drawer" id="coding"><div class="coding-status-bar">main</div></div><textarea>Unsent draft</textarea></div>'
@@ -297,6 +298,26 @@ test('disposal removes focus/navigation listeners and observers without resettin
 	} finally { await page.close() }
 })
 
+test('split focus preserves a folded queue until its prompts change', async () => {
+	const page = await fixture({ anchor: 'session-tile:chat-a', queued: 1 })
+	try {
+		await activatePlugin(page, source)
+		const list = page.locator('.status-section-trigger')
+		await page.locator('.status-section-body').waitFor()
+		await list.click()
+		await toggle(page).click()
+		await expanded(page, false)
+		for (const id of ['chat-b', 'chat-a']) {
+			await page.evaluate(id => window.focusSession(id), id)
+			await settle(page)
+			assert.equal(await toggle(page).getAttribute('aria-expanded'), 'false')
+			assert.equal(await list.getAttribute('aria-expanded'), 'false')
+		}
+		await page.evaluate(() => window.setFixtureQueue(2))
+		await page.getByText('Invented queued prompt 2').waitFor()
+	} finally { await page.close() }
+})
+
 test('queued prompts reveal the drawer and list, reopen on updates, and refold after an automatic reveal empties', async () => {
 	const page = await fixture()
 	const queueToggle = page.locator('.status-section-trigger')
@@ -399,7 +420,13 @@ test('same-count replacements use pending admissions and storage without opening
 		await expanded(page, true)
 		await toggle(page).click()
 		await expanded(page, false)
+		// A hidden split skips the storage event's refresh. On reveal, the same count can still mean a different prompt.
+		await page.evaluate(() => { document.querySelector('[data-chat-surface]').inert = true; window.focusSession('chat-b') })
+		await settle(page)
 		await page.evaluate(() => window.replace('Edited in another window'))
+		await settle(page)
+		assert.equal(await toggle(page).getAttribute('aria-expanded'), 'false')
+		await page.evaluate(() => { document.querySelector('[data-chat-surface]').inert = false; window.focusSession('chat-a') })
 		await expanded(page, true)
 		await page.evaluate(() => window.disposePlugin())
 		assert.equal(await page.evaluate(() => Boolean(window.pending)), false)

@@ -53,8 +53,8 @@ for suffix in suffixes:
 	sid = SessionId(f"ui-tweaks-example-{suffix}")
 	if store.sessions.get(sid) is not None:
 		continue
-	# A bare "local" row lacks a canonical route and cannot resume; Desktop history is natively adoptable.
-	store.sessions.create(NewSession(session_id=sid, source="desktop", cwd=str(WORKSPACE), profile_name="default"))
+	# The gateway requires a model name to adopt Desktop history when the fixture profile has none. No inference is requested.
+	store.sessions.create(NewSession(session_id=sid, source="desktop", model="synthetic-offline", cwd=str(WORKSPACE), profile_name="default"))
 	store.sessions.set_title(sid, f"UI Tweaks — {suffix} (invented)")
 	if suffix == "markdown-source":
 		append(sid, "user", content="Inspect the invented Markdown write.")

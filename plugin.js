@@ -132,21 +132,35 @@ function chatStore() {
 // Back to the chat the user was in, with the prompt in its composer for them to read and send. A draft already typed there is never replaced: the prompt goes to a new chat instead.
 async function preparePrompt(prompt) {
 	const composer = host.composer
-	if (!composer?.setDraft) throw new Error('this Desktop cannot type into the chat; copy the command instead')
+	if (!host.navigate || !composer?.getDraft || !composer.setDraft) throw new Error('this Desktop cannot type into the chat; copy the command instead')
+	// The SDK returns only text. A pasted image can be the entire draft, including in a floating composer.
+	function hasAttachments(address) {
+		for (const list of document.querySelectorAll('[data-slot="composer-attachments"]')) {
+			const anchor = composerSurface(list)?.dataset.sessionAnchor
+			if (!anchor || anchor === 'workspace' || anchor === `session-tile:${address}`) return true
+		}
+		return false
+	}
+	async function fillEmpty(address) {
+		// A mounted empty editor answers ''. Null can mean the composer has not mounted yet. Recheck before every replacement, including retries and the new-chat fallback.
+		for (let attempt = 0; attempt < 20; attempt += 1) {
+			const draft = await composer.getDraft(address)
+			if (draft) return draft === prompt
+			if (draft === '' && hasAttachments(address)) return false
+			if (draft === '' && await composer.setDraft(address, prompt)) return true
+			await new Promise(resolve => setTimeout(resolve, 150))
+		}
+		throw new Error('the chat did not open; copy the command instead')
+	}
 	const stored = chatStore()?.get?.() || lastChat.id
-	let address = 'new'
-	if (stored && host.navigate) {
+	if (stored) {
 		host.navigate(lastChat.id === stored && lastChat.route ? lastChat.route : `/${encodeURIComponent(stored)}`)
-		const draft = await composer.getDraft?.(stored)
-		if (!draft?.trim() || draft.trim() === prompt) address = stored
+		if (await fillEmpty(stored)) return
 	}
-	if (address === 'new') await (host.newChat ? host.newChat() : host.navigate?.('/'))
-	// The composer mounts after the route change; a draft lands once a surface answers for the address.
-	for (let attempt = 0; attempt < 20; attempt += 1) {
-		if (await composer.setDraft(address, prompt)) return
-		await new Promise(resolve => setTimeout(resolve, 150))
-	}
-	throw new Error('the chat did not open; copy the command instead')
+	// Unlike newChat(), the / route restores the existing sessionless draft without rotating its key.
+	host.navigate('/')
+	if (await fillEmpty('new')) return
+	host.notify?.({ kind: 'warning', message: 'Kept your draft. Copy the timestamp command from UI Tweaks instead.' })
 }
 
 // A late config reply can add a line while opening; retarget from the current frame instead of restarting from zero or jumping to the new height.
@@ -1142,24 +1156,32 @@ export function ledgerCall(part) {
 	return { id: part.toolCallId, name, args, result, part, failed, image, target, edits: ledgerEdits(name, args, result, failed) }
 }
 
+// NUL cannot occur in a file path. Keep the device in selection and retry keys, never in the displayed path or raw receipt.
+const fileKey = (call, path) => call.args.device === 'user' && (call.name === 'patch' || call.name === 'write_file') ? `\0${path}` : path
+
 export function ledgerSummary(calls) {
 	const groups = new Map(), files = new Map(), attempts = new Map()
 	// A retry can resolve the rejected request's relative path. Only trust an unambiguous single-file mapping in this run.
 	const resolved = new Map()
-	for (const { target, edits } of calls) {
-		if (!target || edits.length !== 1) continue
-		const { path } = edits[0]
+	for (const call of calls) {
+		if (!call.target || call.edits.length !== 1) continue
+		const target = fileKey(call, call.target)
+		const path = fileKey(call, call.edits[0].path)
 		resolved.set(target, resolved.has(target) && resolved.get(target) !== path ? null : path)
 	}
-	function fileFor(path) {
-		if (!files.has(path)) files.set(path, { path, plus: 0, minus: 0, calls: [], edits: new Map() })
-		return files.get(path)
+	function fileFor(key) {
+		if (!files.has(key)) {
+			const user = key.startsWith('\0')
+			files.set(key, { key, user, path: user ? key.slice(1) : key, plus: 0, minus: 0, calls: [], edits: new Map() })
+		}
+		return files.get(key)
 	}
 	for (const call of calls) {
 		if (!call.edits.length) {
 			if (call.name === 'patch' || call.name === 'write_file') {
 				if (call.failed && call.target) {
-					fileFor(resolved.get(call.target) || call.target).calls.push(call)
+					const target = fileKey(call, call.target)
+					fileFor(resolved.get(target) || target).calls.push(call)
 					continue
 				}
 				const state = call.failed ? 'failed' : call.part.result == null && !call.part.completedAt ? 'pending' : 'unconfirmed'
@@ -1178,7 +1200,7 @@ export function ledgerSummary(calls) {
 			if (call.failed) count.failed++
 		}
 		for (const edit of call.edits) {
-			const file = fileFor(edit.path)
+			const file = fileFor(fileKey(call, edit.path))
 			file.plus += edit.plus ?? 0
 			file.minus += edit.minus ?? 0
 			file.unknown ||= edit.unknown
@@ -1496,8 +1518,14 @@ function sessionPreview(args) {
 		args.role_filter, args.after && `after ${args.after}`, args.before && `before ${args.before}`, args.limit && `limit ${args.limit}`)
 }
 
-function callPreview({ name, args, edits, failed }) {
-	if (name === 'terminal' && args.device === 'user') return summary('Your computer', args.command)
+// Match Desktop's device badge: unrelated tools can also have an argument named device.
+const deviceTools = new Set(['terminal', 'read_file', 'write_file', 'patch', 'search_files', 'computer_use'])
+function callPreview(call) {
+	const label = requestLabel(call)
+	return call.args.device === 'user' && (deviceTools.has(call.name) || call.name.startsWith('connectors__')) ? summary('Your computer', label) : label
+}
+
+function requestLabel({ name, args, edits, failed }) {
 	if (name === 'session_search') return sessionPreview(args)
 	if (name.startsWith('mcp__slack__slack_')) return slackPreview(args) || ledgerText(args.query) || actionName(name)
 	if (serviceRequest(name)) return summary(args.operationId, args.path && parameterJSON(args.path), args.routeVariant) || actionName(name)
@@ -2098,7 +2126,7 @@ function LedgerCalls({ item, calls, file, name, family, showOriginal, selected, 
 	if (strip) {
 		return jsxs('div', { className: 'hl-level', children: [
 			jsx('div', { className: 'hl-strip', children: calls.map((call, index) => {
-				const label = file && call.failed ? `Failed edit: ${file.path}` : callPreview(call)
+				const label = file && call.failed ? summary(file.user && 'Your computer', `Failed edit: ${file.path}`) : callPreview(call)
 				const edit = file ? file.edits.get(call) : call.edits.length === 1 ? call.edits[0] : null
 				const text = isLabel(name) ? label : index + 1
 				const failure = call.failed && jsx('span', { className: 'hl-failed', role: 'img', 'aria-label': 'Failed', children: '!' })
@@ -2205,7 +2233,7 @@ function LiveTimer({ since }) {
 
 function liveLabel(call) {
 	const { name, args } = call
-	if (name === 'patch' && !args.path) return call.target ? leaf(call.target) : 'Patch'
+	if (name === 'patch' && !args.path) return summary(args.device === 'user' && 'Your computer', call.target ? leaf(call.target) : 'Patch')
 	const list = name === 'tool_describe' ? args.names : name === 'hermes_tool_search' ? args.queries : null
 	const label = Array.isArray(list) ? list.join(', ') : callPreview(call)
 	const preview = String(label || '').slice(0, 256).split('\n', 1)[0]
@@ -2298,7 +2326,7 @@ class LiveStrip extends Component {
 
 function destination(call, { files, attempts, groups, resolved }, preferredPath) {
 	const preferred = files.get(preferredPath) || files.get(resolved.get(preferredPath))
-	if (preferred?.calls.includes(call)) return `file:${preferred.path}`
+	if (preferred?.calls.includes(call)) return `file:${preferred.key}`
 	for (const [path, file] of files) if (file.calls.includes(call)) return `file:${path}`
 	for (const [state, list] of attempts) if (list.includes(call)) return `attempt:${state}`
 	for (const [key, group] of groups) if (group.calls.includes(call)) return key
@@ -2318,10 +2346,10 @@ function ActivityLedger({ item }) {
 	const active = liveId && pending.find(call => call.id === liveId)
 	const [original, showOriginal] = useState(false)
 	const firstMount = useRef(entry.live)
-	const summary = ledgerSummary(completed)
-	const { groups, files, attempts, resolved } = summary
+	const totals = ledgerSummary(completed)
+	const { groups, files, attempts, resolved } = totals
 	const names = new Set(), duplicates = new Set()
-	for (const path of files.keys()) {
+	for (const { path } of files.values()) {
 		if (names.has(leaf(path))) duplicates.add(leaf(path))
 		names.add(leaf(path))
 	}
@@ -2343,15 +2371,15 @@ function ActivityLedger({ item }) {
 	const anchor = liveId ?? inspected?.id ?? group?.[0]?.id
 	useLayoutEffect(() => {
 		item.anchor = anchor
-		item.inspected = inspected && { id: inspected.id, name: inspected.name, path: active ? undefined : file?.path }
+		item.inspected = inspected && { id: inspected.id, name: inspected.name, path: active ? undefined : file?.key }
 		if (inspected && entry.streaming) item.pair = item.target.closest('[data-slot="aui_turn-pair"]')
 		return () => { item.anchor = item.inspected = null }
-	}, [item, anchor, inspected, entry.streaming, active, file?.path])
+	}, [item, anchor, inspected, entry.streaming, active, file?.key])
 	useLayoutEffect(() => {
 		if (!liveId || active) return
 		setLiveId(null)
 		const call = completed.find(c => c.id === liveId)
-		const key = call && destination(call, summary, item.restore?.id === liveId ? item.restore.path : undefined)
+		const key = call && destination(call, totals, item.restore?.id === liveId ? item.restore.path : undefined)
 		item.restore = null
 		if (key) follow(key, liveId)
 	}, [liveId, active, completed])
@@ -2359,15 +2387,16 @@ function ActivityLedger({ item }) {
 	return jsxs('div', { className: 'hl-ledger', 'data-tall': tall || undefined, children: [
 		jsxs(LedgerHeader, { calls: completed, live: firstMount.current, children: [
 			groups.size > 0 && jsx('div', { className: 'hl-tools', children: ledgerCounters(groups, selected, toggle) }),
-			(files.size > 0 || attempts.size > 0) && jsxs('div', { className: 'hl-files', children: [[...files].map(([path, value]) => {
+			(files.size > 0 || attempts.size > 0) && jsxs('div', { className: 'hl-files', children: [[...files].map(([key, value]) => {
+				const { path, user } = value
 				const short = leaf(path)
 				const applied = value.edits.size, failed = value.calls.length - applied
-				return jsxs('button', { type: 'button', 'data-hl-file': path, title: path, 'aria-expanded': value === file, onClick: event => toggle(value === file ? selected : `file:${path}`, event.currentTarget), children: [
-					jsx('span', { children: duplicates.has(short) ? path : short }),
+				return jsxs('button', { type: 'button', 'data-hl-file': path, title: summary(user && 'Your computer', path), 'aria-expanded': value === file, onClick: event => toggle(value === file ? selected : `file:${key}`, event.currentTarget), children: [
+					jsx('span', { children: summary(user && 'Your computer', duplicates.has(short) ? path : short) }),
 					applied > 1 && jsxs('span', { className: 'hl-times', children: ['×', number(applied)] }),
 					failureCount(failed, `${failed} failed edit${failed === 1 ? '' : 's'}`),
 					applied > 0 && delta(value)
-				] }, path)
+				] }, key)
 			}), Array.from(attempts, ([state, list]) => {
 				const key = `attempt:${state}`
 				return jsxs('button', { type: 'button', 'data-hl-attempt': state, 'aria-expanded': selected === key, onClick: event => toggle(key, event.currentTarget), children: [
@@ -2972,8 +3001,11 @@ export function installToolTrees(doc = document, getPreferences = () => defaultP
 					const first = rows[0]
 					const start = starts.get(first)
 					// Live starts can coincide across trees and change on hydration. Keep those folds on their own mounted rows, not in history's timestamp store.
-					const key = start && !byStep ? `${grouped ? 'batch' : 'run'}:${start}` : null
-					const open = (key ? choices.get(key) : rowChoices.get(first)) ?? getPreferences().expandToolCalls
+					const legacy = start && !byStep ? `${grouped ? 'batch' : 'run'}:${start}` : null
+					// A card can split one stored reply into several trees with the same timestamp. Keep reading older timestamp-only choices.
+					const id = legacy && settled && mountedCall(first)?.toolCallId
+					const key = id ? `${legacy}:${id}` : legacy
+					const open = (key ? choices.get(key) ?? choices.get(legacy) : rowChoices.get(first)) ?? getPreferences().expandToolCalls
 					rows.forEach((row, index) => {
 						marked.add(row)
 						mark(row, index === 0 ? 'first' : index === rows.length - 1 ? 'last' : 'middle', !open)
@@ -3941,10 +3973,9 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 	}
 
 	// The rows render only in an open list, but Desktop stores every composer's queue under the session key that also scopes its drawer. Without the composer's own key, the header's count keeps queues of that length, a folded drawer's key is among Hermes's folded ones, and a queue whose stored text just changed is the one the header reports. Returns the prompts' text, null without prompts, or undefined when no stored queue matches (storage denied or out of step).
-	function queuedPrompts(button, header) {
+	function queuedPrompts(button, header, own) {
 		const store = queueStore()
 		examining ??= new Map()
-		const own = ownQueueKey(button)
 		const count = Number(header.match(/\d+/)?.[0])
 		let keys = Object.keys(store).filter(key => Array.isArray(store[key]) && store[key].length > 0 && (!Number.isInteger(count) || store[key].length === count))
 		const narrow = subset => { if (subset.length) keys = subset }
@@ -3960,7 +3991,7 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 		return prompts.length ? JSON.stringify(prompts) : null
 	}
 
-	function flush(queueChanged = false) {
+	function flush() {
 		if (disposed) return
 		restoreChoices()
 		for (const button of candidates) {
@@ -3973,18 +4004,20 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 				if (!preferences.expandQueuedPrompts) { queues.set(button, { queue, text, expand: false }); continue }
 				// Header text changes with the queue count/status, without parsing a translated label.
 				const fresh = previous?.queue !== queue || !previous.expand
+				const owner = fresh ? ownQueueKey(button) : previous.owner
 				let prompts = fresh ? null : previous.prompts
-				if (fresh || previous.text !== text || queueChanged) {
+				// An inert tab skips storage notifications. Compare its last observed revision when it becomes visible again.
+				if (fresh || previous.text !== text || previous.revision !== queueRevision) {
 					const before = prompts
 					// An unmatched queue keeps the plain behavior: every change reveals it.
-					const found = queuedPrompts(button, text)
+					const found = queuedPrompts(button, text, owner)
 					prompts = found === undefined ? `unmatched:${text}` : found
 					if (prompts && prompts !== before) {
 						if (button.getAttribute('aria-expanded') === 'false') { queueOpened.add(button); click(button) }
 						if (queue.getAttribute('aria-expanded') === 'false') click(queue)
 					}
 				}
-				queues.set(button, { queue, text, expand: true, prompts })
+				queues.set(button, { queue, text, owner, expand: true, prompts, revision: queueRevision })
 				if (prompts) continue
 				// Only automatic notices wait: status folding applies as to an empty queue.
 			} else if (queues.delete(button)) queueStore()
@@ -4027,25 +4060,34 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 		storage?.set('openStatusDrawers', [...openDrawers])
 	}
 
-	function refresh() {
+	function refresh(navigated = false) {
 		if (discovering()) {
 			const docks = new Set()
 			queueTree(doc, docks)
 			queueDocks(docks)
+			// Focus can move between mounted splits without changing either queue. Only a reused grip needs a new default.
+			if (navigated) for (const button of candidates) {
+				const previous = queues.get(button)
+				if (previous?.owner && previous.owner === ownQueueKey(button)) continue
+				queues.delete(button)
+				queueOpened.delete(button)
+			}
 		} else {
 			// Nothing is tracked while both are off: forget queue snapshots so that re-enabling treats current queues as changed.
 			queues = new WeakMap()
 		}
 		flush()
 	}
-	function navigate() {
+	function navigate(gatewayChanged) {
+		if (gatewayChanged === true) {
+			queues = new WeakMap()
+			queueOpened = new WeakSet()
+		}
 		if (navigationFrame !== null) return
 		navigationFrame = win.requestAnimationFrame(() => {
 			navigationFrame = null
 			initialized = new WeakSet()
-			queues = new WeakMap()
-			queueOpened = new WeakSet()
-			refresh()
+			refresh(true)
 		})
 	}
 
@@ -4079,7 +4121,7 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 			if (queueRevision === checkedRevision) return
 			checkedRevision = queueRevision
 			for (const button of doc.querySelectorAll(selector)) if (queues.has(button)) candidates.add(button)
-			flush(true)
+			flush()
 		})
 	}
 	const storageChanged = event => { if (event.key === queueStoreKey) queueChanged() }
@@ -4150,7 +4192,7 @@ export default {
 		for (const store of [chats, gatewayProfile(host.state), host.state.connectionId]) {
 			if (store?.listen) ctx.onDispose(store.listen((...args) => {
 				if (store === chats) rememberChat(args[0])
-				status.navigate(...args)
+				status.navigate(store !== chats)
 				if (store !== chats) drawnTimestamps.set(null)
 				tree.navigate(store !== chats)
 			}))

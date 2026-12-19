@@ -449,7 +449,7 @@ async function timestampsHost(page, { config = false, draft = '', composer = tru
 			navigate: path => { window.calls.push(['navigate', path]) },
 			newChat: async () => { window.calls.push(['newChat']) },
 			composer: composer ? {
-				getDraft: async id => { window.calls.push(['getDraft', id]); return draft },
+				getDraft: async id => { window.calls.push(['getDraft', id]); return id === 'new' ? '' : draft },
 				setDraft: async (id, text) => { window.calls.push(['setDraft', id, text]); return true }
 			} : undefined
 		}
@@ -600,8 +600,98 @@ test('a draft the user already typed is never replaced: the prompt goes to a new
 		await page.getByRole('button', { name: 'Prompt the agent to run it' }).click()
 		await page.waitForFunction(() => window.calls.some(call => call[0] === 'setDraft'))
 		const calls = (await page.evaluate(() => window.calls)).slice(2)
-		assert.deepEqual(calls.map(call => call.slice(0, 2)), [['newChat'], ['setDraft', 'new']])
-		assert.match(calls[1][2], /^Run `hermes --profile work config set display.timestamps true` on the Hermes host/)
+		assert.deepEqual(calls.filter(([action]) => action !== 'getDraft').map(call => call.slice(0, 2)), [['navigate', '/'], ['setDraft', 'new']])
+		assert.match(calls.at(-1)[2], /^Run `hermes --profile work config set display.timestamps true` on the Hermes host/)
+	} finally { await page.close() }
+})
+
+test('timestamp setup leaves the current sessionless draft accessible instead of rotating it away', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page)
+		await page.evaluate(() => {
+			window.focusChat(null)
+			history.replaceState(null, '', '#/settings')
+			window.fresh = 'unsent first message'
+			window.pluginHost.newChat = async () => { window.fresh = '' }
+			window.pluginHost.composer.getDraft = async () => window.fresh
+			window.pluginHost.composer.setDraft = async (_, text) => { window.fresh = text; return true }
+			window.pluginHost.notify = notice => { window.notice = notice.message }
+		})
+		await activatePlugin(page, source)
+		await openSettings(page, 'off')
+		await page.getByRole('button', { name: 'Prompt the agent to run it' }).click()
+		await page.waitForFunction(() => window.notice || window.fresh !== 'unsent first message')
+		assert.equal(await page.evaluate(() => window.fresh), 'unsent first message')
+		assert.match(await page.evaluate(() => window.notice), /copy/i)
+	} finally { await page.close() }
+})
+
+test('timestamp setup preserves an image-only draft in the floating primary composer', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page)
+		await page.evaluate(() => {
+			window.focusChat(null)
+			window.pluginHost.notify = notice => { window.notice = notice.message }
+			document.body.insertAdjacentHTML('beforeend', '<div data-chat-surface data-session-anchor="workspace" data-composer-surface-id="primary"></div><div data-composer-owner="primary"><div data-slot="composer-attachments"><button data-slot="composer-attachment">image.png</button></div></div>')
+		})
+		await activatePlugin(page, source)
+		await openSettings(page, 'off')
+		await page.getByRole('button', { name: 'Prompt the agent to run it' }).click()
+		await page.waitForFunction(() => window.notice || window.calls.some(([action]) => action === 'setDraft'))
+		assert.deepEqual(await page.evaluate(() => window.calls.filter(([action]) => action === 'newChat' || action === 'setDraft')), [])
+		assert.match(await page.evaluate(() => window.notice), /copy/i)
+	} finally { await page.close() }
+})
+
+test('a late composer with a restored draft is not overwritten by the timestamp prompt', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page)
+		await page.evaluate(() => {
+			let mounted = false
+			window.drafts = { 'chat-1': 'restored while opening', new: '' }
+			window.pluginHost.composer = {
+				getDraft: async id => {
+					if (mounted) return window.drafts[id]
+					// No mounted editor or stashed text answered the first read. The editor mounts before the next request.
+					mounted = true
+					return null
+				},
+				setDraft: async (id, text) => { window.drafts[id] = text; return true }
+			}
+		})
+		await activatePlugin(page, source)
+		await openSettings(page, 'off')
+		await page.getByRole('button', { name: 'Prompt the agent to run it' }).click()
+		await page.waitForFunction(() => Object.values(window.drafts).some(text => text.startsWith('Run `hermes')))
+		assert.equal(await page.evaluate(() => window.drafts['chat-1']), 'restored while opening')
+		assert.match(await page.evaluate(() => window.drafts.new), /display\.timestamps true/)
+	} finally { await page.close() }
+})
+
+test('a failed timestamp prompt write retries only while the new composer stays empty', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page, { draft: 'existing chat draft' })
+		await page.evaluate(() => {
+			const host = window.pluginHost
+			host.notify = notice => { window.notice = notice.message }
+			const read = host.composer.getDraft
+			host.composer.getDraft = id => id === 'new' ? window.fresh || '' : read(id)
+			host.composer.setDraft = async (id, text) => {
+				if (window.fresh) { window.fresh = text; return true }
+				window.fresh = 'typed before retry'
+				return false
+			}
+		})
+		await activatePlugin(page, source)
+		await openSettings(page, 'off')
+		await page.getByRole('button', { name: 'Prompt the agent to run it' }).click()
+		await page.waitForFunction(() => window.notice || window.fresh?.startsWith('Run `hermes'))
+		assert.equal(await page.evaluate(() => window.fresh), 'typed before retry')
+		assert.match(await page.evaluate(() => window.notice), /copy/i)
 	} finally { await page.close() }
 })
 

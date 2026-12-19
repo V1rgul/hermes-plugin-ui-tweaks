@@ -29,7 +29,9 @@ async function fixture(t, reducedMotion = 'no-preference') {
 			const [state, update] = window.pluginReact.useState({})
 			const glyph = part.toolName === 'terminal' && jsx('span', { 'data-slot': 'tool-glyph', children: jsx('svg', { 'aria-hidden': true }) })
 			const title = jsx('span', { 'data-slot': 'tool-title', children: part.args.command || part.toolName })
-			const header = window.pluginReact.jsxs('div', { children: [glyph, title, jsx('time', { dateTime: part.timestamp })] })
+			// The live clock can tick without changing the stored start that defines a Tree batch.
+			const start = part.startedAt && jsx('span', { 'data-slot': 'timeline-timestamp', children: jsx('time', { dateTime: part.startedAt }) })
+			const header = window.pluginReact.jsxs('div', { children: [glyph, title, start, jsx('time', { dateTime: part.timestamp })] })
 			const id = part.resultRowId
 			if (!id) return jsx('div', { 'data-tool-row': '', children: header })
 			const onShowAll = () => {
@@ -41,7 +43,7 @@ async function fixture(t, reducedMotion = 'no-preference') {
 			return window.pluginReact.jsxs('div', { 'data-tool-row': '', children: [header, jsx(Drawer, { children: body })] })
 		}
 		const entry = part => jsx(ToolEntry, { part: { type: 'tool-call', ...part } }, part.toolCallId)
-		window.drawParts = parts => root.render(parts.map(entry))
+		window.drawParts = parts => root.render(parts.map(part => part ? entry(part) : jsx('div', { 'data-delegate-card': '', children: 'Delegation' }, 'card')))
 		window.response = () => {
 			const group = document.createElement('section')
 			group.dataset.slot = 'aui_response-group'
@@ -332,6 +334,45 @@ test('a pending call can report a failure and receive a corrected result without
 	await page.evaluate(() => window.updateCall('saved', { isError: true, result: { success: true, content: 'ok' } }))
 	await counter.locator('.hl-failed').waitFor({ state: 'detached' })
 	assert.equal(await counter.textContent(), '1')
+})
+
+test('same-time trees separated by a card remember independent folds on remount', async t => {
+	const page = await fixture(t)
+	await page.evaluate(() => {
+		window.mountPluginSettings()
+		const row = toolCallId => ({ toolCallId, toolName: 'terminal', args: {}, result: 'ok', startedAt: '2026-12-01T10:00:00Z' })
+		window.remount = () => window.drawParts([row('a'), row('b'), null, row('c'), row('d')])
+		window.remount()
+	})
+	await page.getByRole('radio', { name: 'Tree', exact: true }).click()
+	const trees = page.locator('[data-hermes-tree-head] button')
+	await trees.first().evaluate(button => button.click())
+	await page.evaluate(() => window.drawParts([]))
+	await trees.first().waitFor({ state: 'detached' })
+	await page.evaluate(() => window.remount())
+	await trees.nth(1).waitFor({ state: 'attached' })
+	assert.deepEqual(await trees.evaluateAll(nodes => nodes.map(n => n.ariaExpanded)), ['false', 'true'])
+})
+
+test('device-specific file histories keep identical paths and rejected retries separate', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts([
+		{ toolCallId: 'miss', toolName: 'patch', args: { path: 'a', device: 'user' }, result: { error: 'Rejected' } },
+		{ toolCallId: 'agent', toolName: 'write_file', args: { path: 'a' }, result: { success: true, resolved_path: '/src/a', diff: '@@ -1 +1 @@\n-old\n+server' } },
+		{ toolCallId: 'retry', toolName: 'patch', args: { path: 'a', device: 'user' }, result: { success: true, resolved_path: '/src/a', diff: '@@ -1 +1,2 @@\n-old\n+local\n+extra' } },
+		{ toolCallId: 'read', toolName: 'read_file', args: { path: '/src/a', device: 'user' }, result: { content: 'local' } }
+	]))
+	const files = page.locator('[data-hl-file]')
+	await files.first().waitFor()
+	assert.equal(await files.count(), 2)
+	const local = files.filter({ hasText: 'Your computer' })
+	assert.match(await local.textContent(), /a!1\+2−1$/)
+	assert.match(await files.filter({ hasNotText: 'Your computer' }).textContent(), /a\+1−1$/)
+	await local.click()
+	await page.locator('.hl-strip button').last().click()
+	assert.match(await page.locator('.hl-output').textContent(), /\+local/)
+	await page.locator('[data-hl-tool=read_file]').click()
+	assert.match(await page.locator('.hl-preview').textContent(), /Your computer.*\/src\/a/)
 })
 
 test('an edits-only run has no duplicate counter or empty tool column', async t => {

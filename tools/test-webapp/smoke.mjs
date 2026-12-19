@@ -34,6 +34,12 @@ async function smoke(page, context, shot) {
 	}
 	const route = async hash => {
 		await page.evaluate(hash => { location.hash = hash }, hash)
+		// Provisional history can paint even when the gateway refuses to adopt the session.
+		if (hash.startsWith('/ui-tweaks-example-')) {
+			await page.waitForFunction(id => window.__HERMES_PLUGIN_SDK__.host.state.activeSessionId.get() === id, hash.slice(1), { timeout: 10000 }).catch(error => {
+				throw new Error(`Could not resume ${hash}. Check the fixture gateway log; older model-free seeds need a fresh test home.`, { cause: error })
+			})
+		}
 	}
 	// Hermes 1.0 folds a finished turn's work under one "Worked for" line; its calls mount only while it is open.
 	const workToggle = () => page.locator('[data-slot="aui_turn-work-summary"] button[aria-expanded]').first()
