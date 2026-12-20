@@ -133,29 +133,40 @@ function chatStore() {
 async function preparePrompt(prompt) {
 	const composer = host.composer
 	if (!host.navigate || !composer?.getDraft || !composer.setDraft) throw new Error('this Desktop cannot type into the chat; copy the command instead')
-	// The SDK returns only text. A pasted image can be the entire draft, including in a floating composer.
-	function hasAttachments(address) {
-		for (const list of document.querySelectorAll('[data-slot="composer-attachments"]')) {
-			const anchor = composerSurface(list)?.dataset.sessionAnchor
-			if (!anchor || anchor === 'workspace' || anchor === `session-tile:${address}`) return true
+	function belongsToDraft(element, address) {
+		const anchor = composerSurface(element)?.dataset.sessionAnchor
+		return !anchor || anchor === 'workspace' || anchor === `session-tile:${address}`
+	}
+	// Changing scope stashes the draft from before a queued edit, not the current edit. Even an emptied edit still targets the queue.
+	function editingQueue(address) {
+		for (const fade of document.querySelectorAll('[data-slot="composer-fade"]')) {
+			if (!committedProps(fade)?.children?.some?.(child => child?.props?.queueEdit) || !belongsToDraft(fade, address)) continue
+			host.notify?.({ kind: 'warning', message: 'Kept your queued edit. Copy the timestamp command from UI Tweaks instead.' })
+			return true
 		}
 		return false
+	}
+	// The SDK returns only text. Never turn a pending reply or a pasted image into part of the setup prompt.
+	function hasDraftContext(address) {
+		return [...document.querySelectorAll('[data-slot="composer-attachments"], [data-slot="composer-reply-bar"]')].some(el => belongsToDraft(el, address))
 	}
 	async function fillEmpty(address) {
 		// A mounted empty editor answers ''. Null can mean the composer has not mounted yet. Recheck before every replacement, including retries and the new-chat fallback.
 		for (let attempt = 0; attempt < 20; attempt += 1) {
 			const draft = await composer.getDraft(address)
+			if (editingQueue(address)) return true // Handled without writing or navigating to a fallback.
 			if (draft) return draft === prompt
-			if (draft === '' && hasAttachments(address)) return false
+			if (draft === '' && hasDraftContext(address)) return false
 			if (draft === '' && await composer.setDraft(address, prompt)) return true
 			await new Promise(resolve => setTimeout(resolve, 150))
 		}
 		throw new Error('the chat did not open; copy the command instead')
 	}
 	const stored = chatStore()?.get?.() || lastChat.id
+	if (editingQueue(stored)) return
 	if (stored) {
 		host.navigate(lastChat.id === stored && lastChat.route ? lastChat.route : `/${encodeURIComponent(stored)}`)
-		if (await fillEmpty(stored)) return
+		if (await fillEmpty(stored) || editingQueue(stored)) return
 	}
 	// Unlike newChat(), the / route restores the existing sessionless draft without rotating its key.
 	host.navigate('/')
@@ -3219,6 +3230,11 @@ function handleProtectedEscape(event) {
 	if (recording && !document.querySelector('[data-slot="tooltip-content"]')) recording.querySelector('button:has(~ [data-slot="portal-dictation-waveform"])')?.click()
 }
 
+// Desktop mounts the pending reply immediately before its own form, including when the dock floats outside the chat.
+function hasPendingReply(element) {
+	return element.closest('[data-slot="composer-root"]')?.previousElementSibling?.matches('[data-slot="composer-reply-bar"]')
+}
+
 // The editor ignores defaultPrevented. Only stop propagation to its React handler when Escape would fall through to Stop.
 // Suggestions are portalled outside the dock, so check this editor’s own items, not another tile’s drawer or an empty result list.
 function protectEditorEscape(event) {
@@ -3230,7 +3246,7 @@ function protectEditorEscape(event) {
 	if (!Array.isArray(banners) || !Array.isArray(root)) return
 	if (banners.some(child => child?.props?.queueEdit || child?.props?.voiceActivityState?.status === 'recording')) return
 	if (root.some(child => child?.props?.kind && child.props.items?.length)) return
-	if (banners.some(child => child?.props?.busy)) {
+	if (banners.some(child => child?.props?.busy) && !hasPendingReply(editor)) {
 		event.stopPropagation()
 		handleProtectedEscape(event)
 	}
@@ -3242,10 +3258,13 @@ function protectChatEscape(event) {
 	const active = document.activeElement
 	if (active?.isContentEditable || active?.closest('input, textarea, [data-terminal]')) return
 	// Hover can retarget Escape without moving focus while transcript text is selected. Protect every visible busy composer, not just the SDK's focused one.
-	if (!host.state.busy?.get()) {
-		const composers = document.querySelectorAll('[data-slot="composer-fade"]:not([data-pane-hidden] *)')
-		if (![...composers].some(el => committedProps(el)?.children?.some?.(child => child?.props?.busy))) return
-	}
+	const composers = document.querySelectorAll('[data-slot="composer-fade"]:not([data-pane-hidden] *)')
+	const busy = [...composers].filter(el => committedProps(el)?.children?.some?.(child => child?.props?.busy))
+	// Let Desktop route the key and apply its overlay priorities only when no possible busy recipient would halt.
+	// A trial notice replaces the editor with its own focused Escape-to-Stop listener. It never has a composer-fade.
+	const focusedBusy = host.state.busy?.get()
+	if (!busy.length && !focusedBusy) return
+	if (busy.length && busy.every(hasPendingReply) && !(focusedBusy && document.querySelector('[data-free-tier-notice]:not([data-pane-hidden] *)'))) return
 	handleProtectedEscape(event)
 }
 
@@ -3947,6 +3966,21 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 		return null
 	}
 
+	// A detached worker replaces its queue entry with a separate recovery row. Read this dock's committed pause and visible entries, not the storage count (which includes the hold).
+	function detachedQueue(button) {
+		const children = committedProps(button.closest(dockSelector))?.children
+		if (!Array.isArray(children)) return null
+		for (const child of children) {
+			const slots = child?.props?.children?.props?.queue?.props?.children
+			const pause = slots?.[0]?.props
+			if (pause?.hold && pause.admissionId) {
+				const entries = slots[1]?.props?.entries
+				return { id: pause.admissionId, entries: Array.isArray(entries) ? entries : [] }
+			}
+		}
+		return null
+	}
+
 	// Desktop drops the admission's automation flag when projecting the queue. Match the gateway's process and delegation notices only on server rows without actions: an attachment can also suppress the controls, so a leading bracket alone is not a notice.
 	const notice = /^\s*\[(?:ASYNC DELEGATION\b|Background process\b|IMPORTANT: (?:Watch patterns disabled for process\b|Background process\b|\d+ background (?:process(?:es)?|subagent delegations)\b))/
 	// Admission IDs are unique (the authority generates UUIDs). Keep just the flag, never a copy of the pending payload.
@@ -3987,7 +4021,11 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 		for (const key of keys) examining.set(key, JSON.stringify(store[key]))
 		narrow(keys.filter(key => examining.get(key) !== examinedQueues.get(key)))
 		if (!keys.length) return undefined
-		const prompts = keys.flatMap(key => store[key].filter(isPrompt).map(entry => String(entry.displayText ?? entry.text ?? '')))
+		return promptText(keys.length === 1 ? store[keys[0]] : keys.flatMap(key => store[key]))
+	}
+
+	function promptText(entries) {
+		const prompts = entries.filter(isPrompt).map(entry => String(entry.displayText ?? entry.text ?? ''))
 		return prompts.length ? JSON.stringify(prompts) : null
 	}
 
@@ -3998,27 +4036,29 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 			if (!button.isConnected || button.disabled || button.closest('[inert], [aria-hidden="true"]')) continue
 			const preferences = getPreferences()
 			const queue = queuedSection(button)
+			const held = preferences.expandQueuedPrompts && detachedQueue(button)
 			const previous = queues.get(button)
-			if (queue) {
-				const text = queue.textContent
+			if (queue || held) {
+				const text = queue?.textContent
 				if (!preferences.expandQueuedPrompts) { queues.set(button, { queue, text, expand: false }); continue }
 				// Header text changes with the queue count/status, without parsing a translated label.
 				const fresh = previous?.queue !== queue || !previous.expand
 				const owner = fresh ? ownQueueKey(button) : previous.owner
 				let prompts = fresh ? null : previous.prompts
 				// An inert tab skips storage notifications. Compare its last observed revision when it becomes visible again.
-				if (fresh || previous.text !== text || previous.revision !== queueRevision) {
+				if (fresh || previous.text !== text || previous.revision !== queueRevision || previous.hold !== held?.id) {
 					const before = prompts
 					// An unmatched queue keeps the plain behavior: every change reveals it.
-					const found = queuedPrompts(button, text, owner)
+					const found = held ? promptText(held.entries) : queuedPrompts(button, text, owner)
 					prompts = found === undefined ? `unmatched:${text}` : found
-					if (prompts && prompts !== before) {
+					const reveal = prompts && prompts !== before
+					if (reveal || (held && previous?.hold !== held.id)) {
 						if (button.getAttribute('aria-expanded') === 'false') { queueOpened.add(button); click(button) }
-						if (queue.getAttribute('aria-expanded') === 'false') click(queue)
+						if (reveal && queue?.getAttribute('aria-expanded') === 'false') click(queue)
 					}
 				}
-				queues.set(button, { queue, text, owner, expand: true, prompts, revision: queueRevision })
-				if (prompts) continue
+				queues.set(button, { queue, text, owner, expand: true, prompts, hold: held?.id, revision: queueRevision })
+				if (prompts || held) continue
 				// Only automatic notices wait: status folding applies as to an empty queue.
 			} else if (queues.delete(button)) queueStore()
 			if (queueOpened.has(button)) { queueOpened.delete(button); initialized.delete(button) }

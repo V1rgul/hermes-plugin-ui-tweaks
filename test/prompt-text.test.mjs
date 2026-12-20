@@ -168,13 +168,106 @@ test('Escape protection survives reload, leaves local dismissals alone and resto
 	} finally { await page.close() }
 })
 
+test('Escape leaves the owning quote to Desktop before protecting the next press, inside and outside the editor', async () => {
+	const page = await fixture({ protectEscape: true })
+	try {
+		await page.evaluate(() => {
+			window.pluginHost = { state: { busy: { get: () => true } } }
+			window.actions = []
+			const dock = document.createElement('div')
+			dock.dataset.slot = 'composer-dock'
+			dock.innerHTML = '<form data-slot="composer-root"><div data-slot="composer-fade"><div contenteditable="true" data-slot="composer-rich-input"></div></div></form>'
+			document.body.append(dock)
+			const root = dock.querySelector('form')
+			const banners = { queueEdit: true }
+			root.__reactProps$fixture = { children: [null] }
+			root.firstChild.__reactProps$fixture = { children: [{ props: banners }, { props: { busy: true } }] }
+			window.quote = () => root.insertAdjacentHTML('beforebegin', '<div data-slot="composer-reply-bar"><button>Cancel reply</button></div>')
+			const cancel = () => {
+				if (root.previousElementSibling) { root.previousElementSibling.remove(); actions.push('quote') }
+				else actions.push('stop')
+			}
+			root.onkeydown = event => {
+				if (event.key !== 'Escape') return
+				event.preventDefault()
+				if (banners.queueEdit) { banners.queueEdit = false; actions.push('edit') }
+				else cancel()
+			}
+			window.addEventListener('keydown', event => {
+				if (event.key !== 'Escape' || event.defaultPrevented || document.activeElement.isContentEditable) return
+				if (document.querySelector('[role="menu"]')) { document.querySelector('[role="menu"]').remove(); actions.push('menu') }
+				else cancel()
+			})
+			quote()
+		})
+		await activatePlugin(page, source)
+		const editor = page.locator('[data-slot="composer-rich-input"]').last()
+		await editor.press('Escape')
+		await editor.press('Escape')
+		await editor.press('Escape')
+		assert.deepEqual(await page.evaluate(() => actions.splice(0)), ['edit', 'quote'])
+		await editor.blur()
+		await page.evaluate(() => {
+			// A buried unquoted composer cannot stop a reply or veto the visible quote's dismissal.
+			const other = window.otherDock = document.createElement('div')
+			other.setAttribute('data-pane-hidden', '')
+			other.innerHTML = '<form data-slot="composer-root"><div data-slot="composer-fade"></div></form>'
+			other.querySelector('[data-slot="composer-fade"]').__reactProps$fixture = { children: [{ props: { busy: true } }] }
+			document.body.append(other)
+			quote()
+			document.body.insertAdjacentHTML('beforeend', '<div role="menu"></div>')
+		})
+		await page.keyboard.press('Escape')
+		await page.keyboard.press('Escape')
+		await page.keyboard.press('Escape')
+		assert.deepEqual(await page.evaluate(() => actions.splice(0)), ['menu', 'quote'])
+		// With two visible busy splits, a quote on the wrong one must never let a bare Escape through.
+		await page.evaluate(() => {
+			otherDock.removeAttribute('data-pane-hidden')
+			otherDock.insertAdjacentHTML('afterbegin', '<div data-slot="composer-reply-bar"></div>')
+		})
+		await page.keyboard.press('Escape')
+		assert.deepEqual(await page.evaluate(() => actions), [])
+	} finally { await page.close() }
+})
+
+test('a quote in another split cannot expose a busy replacement notice to Escape, but its Stop still works', async () => {
+	const page = await fixture({ protectEscape: true })
+	try {
+		await page.evaluate(() => {
+			window.pluginHost = { state: { busy: { get: () => true } } }
+			window.actions = []
+			document.body.insertAdjacentHTML('beforeend', '<div data-chat-surface><section data-free-tier-notice data-slot="free-tier-paused-bar"><button>Stop</button></section></div><div data-slot="composer-reply-bar"></div><form data-slot="composer-root"><div data-slot="composer-fade"></div></form>')
+			document.querySelector('[data-slot="composer-fade"]').__reactProps$fixture = { children: [{ props: { busy: true } }] }
+			const notice = document.querySelector('[data-free-tier-notice]')
+			notice.querySelector('button').onclick = () => actions.push('stop')
+			// The replacement listens independently of the composer's focus bus, and can win registration order.
+			window.addEventListener('keydown', event => {
+				if (event.key !== 'Escape' || event.defaultPrevented || notice.closest('[data-pane-hidden]')) return
+				event.preventDefault()
+				actions.push('interrupt')
+			})
+			window.addEventListener('keydown', event => {
+				if (event.key === 'Escape' && !event.defaultPrevented) actions.push('dismiss quote')
+			})
+		})
+		await activatePlugin(page, source)
+		await page.keyboard.press('Escape')
+		await page.getByRole('button', { name: 'Stop', exact: true }).click()
+		assert.deepEqual(await page.evaluate(() => actions.splice(0)), ['stop'])
+		await page.locator('[data-free-tier-notice]').evaluate(el => el.parentElement.setAttribute('data-pane-hidden', ''))
+		await page.keyboard.press('Escape')
+		assert.deepEqual(await page.evaluate(() => actions), ['dismiss quote'])
+	} finally { await page.close() }
+})
+
 test('Escape protects the busy split even when another split holds focus or records dictation', async () => {
 	const page = await fixture({ protectEscape: true })
 	try {
 		await page.evaluate(() => {
 			// The SDK follows focus. Moving the pointer across a selection can route Escape to the other composer without moving focus.
 			window.pluginHost = { state: { busy: { get: () => false } } }
-			document.body.insertAdjacentHTML('beforeend', '<div data-composer-owner="working"><div data-slot="composer-fade"></div></div><div data-composer-owner="idle"></div>')
+			document.body.insertAdjacentHTML('beforeend', '<div data-composer-owner="working"><div data-slot="composer-fade"></div></div><div data-composer-owner="idle"><div data-slot="composer-reply-bar"></div></div>')
 			document.querySelector('[data-slot="composer-fade"]').__reactProps$fixture = { children: [null, { props: { busy: true } }] }
 			window.actions = []
 			window.addEventListener('keydown', event => {

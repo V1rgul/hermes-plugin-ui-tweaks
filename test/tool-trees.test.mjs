@@ -645,6 +645,53 @@ test('timestamp setup preserves an image-only draft in the floating primary comp
 	} finally { await page.close() }
 })
 
+test('timestamp setup does not turn a pending quote into a reply to the wrong message', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page)
+		await page.evaluate(() => {
+			document.body.insertAdjacentHTML('beforeend', '<div data-chat-surface data-session-anchor="session-tile:chat-1" data-composer-surface-id="tile"></div><div data-composer-owner="tile"><div data-slot="composer-reply-bar">Original quote</div></div>')
+		})
+		await activatePlugin(page, source)
+		await openSettings(page, 'off')
+		await page.getByRole('button', { name: 'Prompt the agent to run it' }).click()
+		await page.waitForFunction(() => window.calls.some(([action]) => action === 'setDraft'))
+		assert.deepEqual(await page.evaluate(() => window.calls.filter(([action]) => action === 'setDraft').map(([, id]) => id)), ['new'])
+	} finally { await page.close() }
+})
+
+test('timestamp setup leaves populated and cleared queue edits in place and rechecks after an asynchronous draft read', async () => {
+	const page = await fixture({ times: false })
+	try {
+		await timestampsHost(page)
+		await page.evaluate(() => {
+			document.body.insertAdjacentHTML('beforeend', '<div data-chat-surface data-session-anchor="workspace" inert><div data-slot="composer-fade"></div></div>')
+			const banners = window.banners = { queueEdit: { entryId: 'original' } }
+			document.querySelector('[data-slot="composer-fade"]').__reactProps$fixture = { children: [{ props: banners }] }
+			window.pluginHost.notify = notice => { window.notice = notice.message }
+			window.pluginHost.composer.getDraft = async id => {
+				if (id === 'new') return ''
+				banners.queueEdit = { entryId: 'original' }
+				return window.editText
+			}
+		})
+		await activatePlugin(page, source)
+		await openSettings(page, 'off')
+		for (const [text, late] of [['unsaved change', false], ['', false], ['', true]]) {
+			await page.evaluate(({ text, late }) => {
+				window.calls.length = 0
+				window.notice = null
+				window.editText = text
+				if (late) window.banners.queueEdit = null
+			}, { text, late })
+			await page.getByRole('button', { name: 'Prompt the agent to run it' }).click()
+			await page.waitForFunction(() => window.notice || window.calls.some(([action]) => action === 'setDraft'))
+			assert.deepEqual(await page.evaluate(() => window.calls), late ? [['navigate', '/chat-1?profile=work']] : [])
+			assert.match(await page.evaluate(() => window.notice), /copy/i)
+		}
+	} finally { await page.close() }
+})
+
 test('a late composer with a restored draft is not overwritten by the timestamp prompt', async () => {
 	const page = await fixture({ times: false })
 	try {

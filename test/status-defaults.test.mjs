@@ -390,6 +390,48 @@ test('a watch limit alone or added to a folded prompt stays quiet', async () => 
 	} finally { await page.close() }
 })
 
+test('a detached hold reveals its recovery controls once, not the notices beside it, even after a hidden tab returns', async () => {
+	const page = await fixture({ anchor: 'session-tile:chat-a' })
+	try {
+		await activatePlugin(page, source)
+		await expanded(page, false)
+		await page.evaluate(() => {
+			const dock = document.querySelector('[data-slot="composer-dock"]')
+			dock.inert = true
+			// renderComposerQueueSlot renders the pause separately from QueuePanel. The store still contains both.
+			const hold = { id: 'held', text: 'Previous send', serverStatus: 'unknown', detachedHold: { firstDetectedAt: 1, duration: 1, deadline: 2 } }
+			window.pause = rows => {
+				window.setFixtureQueue(rows)
+				const key = 'hermes.desktop.composerQueue.v1'
+				const store = JSON.parse(localStorage.getItem(key))
+				const entries = store['chat-a'] || []
+				localStorage.setItem(key, JSON.stringify({ 'chat-a': [hold, ...entries] }))
+				const pause = { props: { admissionId: hold.id, hold: hold.detachedHold, queueKey: 'chat-a' } }
+				const queue = { props: { children: [pause, rows.length ? { props: { entries } } : null] } }
+				dock.__reactProps$fixture = { children: [{ props: { children: { props: { queue } } } }] }
+			}
+			dock.querySelector('[data-slot="composer-status-stack"]').insertAdjacentHTML('afterbegin', '<div data-slot="status-row"><button>Check again</button></div>')
+			window.pause([])
+		})
+		await settle(page)
+		assert.equal(await toggle(page).getAttribute('aria-expanded'), 'false')
+		await page.evaluate(() => { document.querySelector('[data-slot="composer-dock"]').inert = false })
+		await settle(page)
+		assert.equal(await page.getByText('Check again').isVisible(), true)
+		await page.evaluate(notice => window.pause([notice]), backgroundNotice)
+		await settle(page)
+		assert.equal(await queueOpen(page), 'false')
+		await toggle(page).click()
+		await expanded(page, false)
+		await page.evaluate(() => { document.querySelector('[data-slot="status-row"] button').textContent = 'Checking' })
+		await settle(page)
+		assert.equal(await toggle(page).getAttribute('aria-expanded'), 'false')
+		await page.evaluate(notice => window.pause([notice, { text: 'Real queued prompt', actions: true }]), backgroundNotice)
+		await expanded(page, true)
+		await queueExpanded(page, true)
+	} finally { await page.close() }
+})
+
 test('same-count replacements use pending admissions and storage without opening for changing notices', async () => {
 	const page = await fixture({ queued: [backgroundNotice], anchor: 'session-tile:chat-a' })
 	try {
