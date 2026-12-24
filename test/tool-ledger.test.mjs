@@ -42,7 +42,17 @@ async function fixture(t, reducedMotion = 'no-preference') {
 			const body = jsx(Drawer, { part, isTruncatedPreview: !state.part, onShowAll: state.part ? undefined : onShowAll, ...state })
 			return window.pluginReact.jsxs('div', { 'data-tool-row': '', children: [header, jsx(Drawer, { children: body })] })
 		}
-		const entry = part => jsx(ToolEntry, { part: { type: 'tool-call', ...part } }, part.toolCallId)
+		// ConnectorExecution gives each labelled row a suffixed ID. Keep the original envelope on its owner, not on ToolEntry.
+		const ToolFallback = part => jsx(ToolEntry, { part })
+		function ConnectorExecution({ args, toolCallId, result }) {
+			return args.hermes_tool_labels.map(({ name, text }, i) => jsx(ToolFallback, {
+				type: 'tool-call', toolCallId: `${toolCallId}:${i}`, toolName: text, innerToolName: name,
+				args: args.calls[i]?.arguments ?? args, result: result.results?.[i] ?? result
+			}, `${toolCallId}:${i}`))
+		}
+		const entry = part => part.args?.hermes_tool_labels
+			? jsx(ConnectorExecution, part, part.toolCallId)
+			: jsx(ToolEntry, { part: { type: 'tool-call', ...part } }, part.toolCallId)
 		window.drawParts = parts => root.render(parts.map(part => part ? entry(part) : jsx('div', { 'data-delegate-card': '', children: 'Delegation' }, 'card')))
 		window.response = () => {
 			const group = document.createElement('section')
@@ -306,6 +316,36 @@ test('compact labels mark failures even when a tool has no detail button', async
 	await page.locator('[data-hl-tool=browser_vault]').click()
 	assert.equal(await strip.textContent(), 'list!')
 	assert.equal(await strip.getByRole('button').count(), 0)
+})
+
+test('declined schedules do not count as failures, but a real error in the same batch still counts', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const skipped = { success: false, declined: true, error: 'Left out by the user' }
+		const batch = result => ({ success: false, results: [skipped, result] })
+		window.drawParts([skipped, batch({ success: true }), batch({ success: false, error: 'Offline' })].map((result, i) => ({
+			toolName: i ? 'tool_call' : 'cronjob_manage', toolCallId: String(i), args: {}, result, isError: true
+		})))
+	})
+	assert.equal(await page.locator('[data-hl-tool=cronjob_manage]').textContent(), '1')
+	const batches = page.locator('[data-hl-tool=tool_call]')
+	assert.equal(await batches.textContent(), '2!1')
+	await batches.click()
+	assert.equal(await page.locator('.hl-line:has(.hl-failed) .hl-ordinal').textContent(), '#3')
+})
+
+test('an unanswered app action stays distinct from a definite failure in the counter and call list', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => window.drawParts(['OUTCOME_UNKNOWN', 'TOOL_NOT_ALLOWED'].map((code, i) => ({
+		toolName: 'connectors__notion__UPDATE_PAGE', toolCallId: String(i), args: {}, isError: true, result: { error: { code, message: 'No reply' } }
+	}))))
+	const counter = page.locator('[data-hl-tool=connectors__notion__UPDATE_PAGE]')
+	assert.match(await counter.innerText(), /Outcome unknown/)
+	assert.equal(await counter.locator('.hl-failed').textContent(), '!1')
+	await counter.click()
+	await page.locator('.hl-line').first().waitFor()
+	assert.match(await page.locator('.hl-line').first().innerText(), /Outcome unknown/)
+	assert.equal(await page.locator('.hl-line:has(.hl-failed) .hl-ordinal').textContent(), '#2')
 })
 
 test('extension error envelopes count meaningful failures, not empty fields or errors in returned data', async t => {
@@ -848,6 +888,68 @@ test('a later partial patch cannot replace a complete diff in the merged ledger'
 	})
 	await page.waitForFunction(() => document.querySelectorAll('[data-hermes-ledger-covered]').length === 2)
 	assert.deepEqual(await page.locator('[data-hl-file]').allTextContents(), ['example+1−1'])
+})
+
+test('a labelled local bridge keeps the selected live call across replay without merging batch members', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const add = window.add = window.response()
+		const args = { action: 'poll', session_id: 'proc_demo' }
+		const direct = toolCallId => ({ toolName: 'process_manage', toolCallId, args })
+		window.live = add([direct('p'), direct('q')])
+		window.live.insertAdjacentHTML('beforeend', '<span hidden data-slot="aui_message-streaming-marker" data-message-streaming="true"></span>')
+		const entry = { name: 'process_manage', arguments: args }
+		const label = { name: entry.name, kind: 'tool', text: 'Process Manage' }
+		window.saved = { toolName: 'tool_call', toolCallId: 'p', args: { calls: [entry], hermes_tool_labels: [label] }, result: { output_preview: 'Saved output' } }
+		window.batch = { toolName: 'tool_call', toolCallId: 'q', args: { calls: [entry, entry], hermes_tool_labels: [label, label] }, result: { results: ['one', 'two'] } }
+	})
+	await page.locator('[data-hl-live=p]').click()
+	await page.evaluate(() => window.add([window.saved, window.batch]))
+	await page.waitForFunction(() => document.querySelectorAll('[data-hermes-ledger-covered]').length === 5)
+	assert.equal(await page.locator('[data-hl-live=p]').count(), 0)
+	assert.equal(await page.locator('[data-hl-live=q]').count(), 1)
+	assert.equal(await page.locator('[data-hl-tool=process_manage]').textContent(), '3')
+	assert.match(await page.locator('.hl-output').innerText(), /Saved output/)
+	await page.evaluate(() => window.live.remove())
+	await page.locator('[data-hl-live=q]').waitFor({ state: 'detached' })
+	assert.match(await page.locator('.hl-output').innerText(), /Saved output/)
+})
+
+test('replacing a streamed response with labelled history keeps the selected local call', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const args = { action: 'poll', session_id: 'proc_demo' }
+		const bubble = window.response()([{ toolName: 'process_manage', toolCallId: 'p', args }])
+		bubble.insertAdjacentHTML('beforeend', '<span hidden data-slot="aui_message-streaming-marker" data-message-streaming="true"></span>')
+		window.pair = document.createElement('div')
+		window.pair.dataset.slot = 'aui_turn-pair'
+		document.body.append(window.pair)
+		window.pair.append(bubble.parentElement)
+		window.saved = { toolName: 'tool_call', toolCallId: 'p', args: {
+			calls: [{ name: 'process_manage', arguments: args }], hermes_tool_labels: [{ name: 'process_manage', kind: 'tool', text: 'Process Manage' }]
+		}, result: { output_preview: 'Restored output' } }
+	})
+	await page.locator('[data-hl-live=p]').click()
+	await page.locator('.hl-output').waitFor()
+	await page.evaluate(() => window.pair.replaceChildren(window.response()([window.saved]).parentElement))
+	await page.locator('[data-hl-tool=process_manage]').waitFor()
+	assert.match(await page.locator('.hl-output').innerText(), /Restored output/)
+})
+
+test('an unnamed singleton still distinguishes declined schedules from failed saves', async t => {
+	const page = await fixture(t, 'reduce')
+	await page.evaluate(() => {
+		const job = { name: 'cronjob_manage', arguments: { action: 'create', name: 'Example' } }
+		window.drawParts([job, JSON.stringify([job]), job].map((calls, i) => ({
+			toolName: 'tool_call', toolCallId: `job${i}`, args: { calls, hermes_tool_labels: [{ kind: 'tool', text: 'Unnamed call', name: '' }] },
+			result: { success: false, declined: i < 2, error: i < 2 ? 'Left out' : 'Offline' }
+		})))
+	})
+	const counter = page.locator('[data-hl-tool]')
+	assert.equal(await counter.textContent(), '3!1')
+	assert.equal(await counter.getAttribute('data-hl-tool'), 'cronjob_manage')
+	await counter.click()
+	assert.equal(await page.locator('.hl-line:has(.hl-failed) .hl-ordinal').textContent(), '#3')
 })
 
 test('single bridged calls match their direct replay without unwrapping multi-call batches', async t => {

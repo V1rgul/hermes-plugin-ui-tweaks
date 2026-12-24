@@ -102,7 +102,7 @@ async function expectOpen(page, id, open) {
 async function settle(page) { await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))) }
 const stored = page => page.evaluate(() => JSON.parse(localStorage.getItem('hermes.desktop.toolDisclosure.v1') || '{}'))
 const preferenceStorageKey = 'hermes.plugin.hermes-wide-previews.preferences'
-const label = 'Finished turns: expand “Worked for” by default'
+const label = 'Finished turns: expand work by default'
 
 test('a finished turn\'s "Worked for" opens by itself through the native toggle', async () => {
 	const page = await fixture([{ id: 'one' }, { id: 'two' }])

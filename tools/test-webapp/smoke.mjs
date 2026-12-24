@@ -36,7 +36,8 @@ async function smoke(page, context, shot) {
 		await page.evaluate(hash => { location.hash = hash }, hash)
 		// Provisional history can paint even when the gateway refuses to adopt the session.
 		if (hash.startsWith('/ui-tweaks-example-')) {
-			await page.waitForFunction(id => window.__HERMES_PLUGIN_SDK__.host.state.activeSessionId.get() === id, hash.slice(1), { timeout: 10000 }).catch(error => {
+			// The first resume after a reload can still be in flight ten seconds after the backend badge appears.
+			await page.waitForFunction(id => window.__HERMES_PLUGIN_SDK__.host.state.activeSessionId.get() === id, hash.slice(1), { timeout: 30000 }).catch(error => {
 				throw new Error(`Could not resume ${hash}. Check the fixture gateway log; older model-free seeds need a fresh test home.`, { cause: error })
 			})
 		}
@@ -82,7 +83,7 @@ async function smoke(page, context, shot) {
 			const oldValue = localStorage.getItem(key)
 			const state = JSON.parse(oldValue || '{}')
 			if (count || notices) state['ui-tweaks-example-preview'] = [...Array.from({ length: notices }, (_, index) => ({
-				id: `ui-tweaks-notice-${index}`, text: `[IMPORTANT: Background process proc_invented${index} completed (exit code 0). Invented notice ${index + 1} — renderer test only]`, attachments: [], queuedAt: Date.now(), serverStatus: 'queued', serverControls: []
+				id: `ui-tweaks-notice-${index}`, text: `Invented notice ${index + 1} — renderer test only`, automatic: true, attachments: [], queuedAt: Date.now(), serverStatus: 'queued', serverControls: []
 			})), ...Array.from({ length: count }, (_, index) => ({
 				id: `ui-tweaks-queue-${index}`, text: `Invented queued prompt ${index + 1} — renderer test only\n` + Array.from({ length: 8 }, (_, line) => `Long queued text line ${line + 1}`).join('\n'), attachments: [], queuedAt: Date.now(), serverStatus: 'queued'
 			}))]
@@ -122,7 +123,7 @@ async function smoke(page, context, shot) {
 		await page.waitForTimeout(500)
 		check(await workToggle().getAttribute('aria-expanded') === 'false' && await page.locator('[data-tool-row]').count() === 0, 'With its switch off, a finished turn must stay folded under “Worked for”')
 		await route('/settings?tab=plugins&plugin=hermes-wide-previews%3Asettings')
-		const workedForSwitch = page.getByRole('switch', { name: 'Finished turns: expand “Worked for” by default', exact: true })
+		const workedForSwitch = page.getByRole('switch', { name: 'Finished turns: expand work by default', exact: true })
 		await workedForSwitch.waitFor()
 		check(await workedForSwitch.getAttribute('aria-checked') === 'false', 'The “Worked for” switch must read the stored off state')
 		await workedForSwitch.click()
@@ -476,10 +477,17 @@ async function smoke(page, context, shot) {
 			await route('/ui-tweaks-example-wide-cards')
 			await page.getByText('Invented history for the card width check', { exact: false }).waitFor()
 			await page.locator('[data-slot="aui_artifact-card"]').waitFor()
-			return page.evaluate(() => {
+			await page.locator('.aui-md span:has(> audio)').waitFor()
+			// A lone delegation now belongs to the summary. Open the list by default, not its individual tasks.
+			await expanded(workToggle(), true)
+			await expanded(page.locator('[data-slot="aui_work-task"] button[aria-expanded]').first(), false)
+			const sizes = await page.evaluate(() => {
 				const width = selector => document.querySelector(selector).getBoundingClientRect().width
-				return { available: width('[data-slot="aui_assistant-message-content"] .aui-md'), audio: width('.aui-md span:has(> audio)'), artifact: width('[data-slot="aui_artifact-card"]'), delegate: width('[data-delegate-card]') }
+				return { available: width('[data-slot="aui_assistant-message-content"] .aui-md'), audio: width('.aui-md span:has(> audio)'), artifact: width('[data-slot="aui_artifact-card"]') }
 			})
+			await route('/ui-tweaks-example-card-outcomes')
+			await page.locator('[data-delegate-card]').waitFor()
+			return { ...sizes, delegate: (await page.locator('[data-delegate-card]').boundingBox()).width }
 		}
 		report.cards = await cards()
 		for (const name of ['audio', 'artifact', 'delegate']) check(Math.abs(report.cards[name] - report.cards.available) < 1, `The ${name} card must fill the message width: ${JSON.stringify(report.cards)}`)
@@ -496,6 +504,7 @@ async function smoke(page, context, shot) {
 		await route('/settings?tab=plugins&plugin=hermes-wide-previews%3Asettings')
 		await choose('Ledger')
 		await page.reload()
+		await ready()
 		await layout.getByRole('radio', { name: 'Ledger', checked: true }).waitFor()
 		check(await selected('Ledger') && !await expandSwitch.count() && !await timestamps.count(), 'Reload must preserve the ledger without tree options')
 		await route('/ui-tweaks-example-batches')
@@ -688,6 +697,15 @@ async function smoke(page, context, shot) {
 		await page.locator('[data-hl-operation=terminal]').last().waitFor()
 		check((await failedRows.allTextContents()).join() === '#2', 'Mark the timed-out command, not the nonzero exit or successful retry')
 		report.checks.push('collapsed failure counts and markers on individual calls in unfiltered groups')
+		await route('/ui-tweaks-example-card-outcomes')
+		await tool('cronjob_manage').waitFor()
+		check(await tool('cronjob_manage').textContent() === '1', 'A schedule left out by the user is not a failed save')
+		const app = tool('connectors__notion__UPDATE_PAGE')
+		check((await app.innerText()).includes('Outcome unknown') && !await app.locator('.hl-failed').count(), 'Keep the app warning visible without claiming failure')
+		await app.click()
+		await page.locator('.hl-line').filter({ hasText: 'Outcome unknown' }).locator('.hl-toggle').click()
+		await page.locator('.hl-details').getByText(/Check before trying again/).waitFor()
+		report.checks.push('Ledger distinguishes an unanswered app action from failure and a declined schedule')
 		let reads = 0
 		const countRead = request => { if (/\/ui-tweaks-example-full-output\/messages\/\d+$/.test(new URL(request.url()).pathname)) reads++ }
 		page.on('request', countRead)

@@ -48,7 +48,7 @@ def append_ledger(sid, suffix, calls):
 	append(sid, "assistant", content=f"Invented {suffix} data. No tools were executed.")
 
 
-suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop", "patch-retry", "full-output", "failures", "requests", "output-formats", "markdown-source")
+suffixes = ("tools", "preview", "long-prompts", "long-output", "first-blocks", "wide-cards", "batches", "ledger", "vision-crop", "patch-retry", "full-output", "failures", "requests", "output-formats", "markdown-source", "card-outcomes")
 for suffix in suffixes:
 	sid = SessionId(f"ui-tweaks-example-{suffix}")
 	if store.sessions.get(sid) is not None:
@@ -142,6 +142,15 @@ for suffix in suffixes:
 			append(sid, "assistant", content="", tool_calls=[{"id": key, "type": "function", "function": {"name": "patch", "arguments": json.dumps({"patch": request})}}])
 			append(sid, "tool", content=json.dumps(result), tool_name="patch", tool_call_id=key)
 		append(sid, "assistant", content="Invented patch retry. No tools were executed.")
+		continue
+	if suffix == "card-outcomes":
+		# Only a mixed turn still draws a separate, width-capped delegation card in Desktop 1.1.
+		append(sid, "user", content="Inspect the invented delegation and app outcomes.")
+		append_ledger(sid, suffix, [
+			("delegate_task", {"goal": "Invented delegation in a mixed turn"}, {"results": [{"status": "completed", "summary": "No subagent ran."}]}),
+			("connectors__notion__UPDATE_PAGE", {"page_id": "example"}, {"error": {"code": "OUTCOME_UNKNOWN", "message": "Invented lost reply"}}),
+			("cronjob_manage", {"action": "create", "name": "Example"}, {"success": False, "declined": True, "error": "Left out by the user"}),
+		])
 		continue
 	if suffix == "failures":
 		append(sid, "user", content="Inspect the invented failures.")

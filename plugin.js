@@ -412,8 +412,8 @@ function SettingsPage({ getPreferences, updatePreference }) {
 						onChange: change('fullWidth')
 					}),
 					jsx(ToggleRow, {
-						label: 'Finished turns: expand “Worked for” by default',
-						description: 'A finished turn keeps its thoughts and tool calls in view instead of folding them under one “Worked for” line. A turn you fold stays folded.',
+						label: 'Finished turns: expand work by default',
+						description: 'Show thoughts and tool calls under “Worked for” or the single action’s label. A turn you fold stays folded for as long as Desktop remembers it.',
 						checked: preferences.expandWorkedFor,
 						onChange: change('expandWorkedFor')
 					})
@@ -1073,7 +1073,11 @@ function ledgerEdits(name, args, result, failed) {
 }
 
 function innerCall(part) {
-	if (part.toolName !== 'tool_call') return null
+	// Desktop leaves the envelope on an unnamed bridge row when `calls` was a single object or JSON string, not an array.
+	if (part.toolName !== 'tool_call') {
+		const labels = part.args?.hermes_tool_labels
+		if (part.innerToolName !== '' || labels?.length !== 1 || labels[0]?.name !== '' || !part.args.calls) return null
+	}
 	// Match Desktop's effectiveToolCall, including legacy history. A batch has no single owner.
 	const args = ledgerObject(part.args)
 	let calls = args.calls ?? args
@@ -1141,6 +1145,14 @@ function meaningfulError(value, depth = 0) {
 	return typeof value !== 'object' || Object.keys(value).length > 0
 }
 
+// A schedule checkbox is a choice, not a failed save. Like Desktop's isLeftOut, only exempt a batch if every unsuccessful result was declined.
+function leftOut(name, result) {
+	if (result.declined === true && (name === 'cronjob' || name === 'cronjob_manage' || name === 'tool_call')) return true
+	if (name !== 'tool_call' || !Array.isArray(result.results)) return false
+	const failed = result.results.map(ledgerObject).filter(item => item.success === false || item.error)
+	return failed.length > 0 && failed.every(item => item.declined === true)
+}
+
 // Count attempts, not unresolved problems. A nonzero terminal exit alone can mean “no matches”.
 function ledgerFailed(part, name, result) {
 	if (part.interrupted) return true
@@ -1161,10 +1173,13 @@ export function ledgerCall(part) {
 	if (typeof result.inline_diff === 'string' && !result.diff) {
 		result.inline_diff = result.inline_diff.replace(/\x1b\[[\d;]*m/g, '').replace(/^(a\/.+|\/dev\/null) → (b\/.+|\/dev\/null)$/gm, '--- $1\n+++ $2')
 	}
-	const failed = ledgerFailed(part, name, result)
+	// An unanswered app action may already have taken effect. Never present it as a definite failure that is safe to retry.
+	const unknown = result.success !== true && result.ok !== true && result.error?.code === 'OUTCOME_UNKNOWN'
+	const skipped = leftOut(name, result)
+	const failed = !unknown && !skipped && ledgerFailed(part, name, result)
 	const image = failed ? null : ledgerImage(name, args, result)
 	const target = name === 'patch' || name === 'write_file' ? requestedEditPath(args, result.error) : null
-	return { id: part.toolCallId, name, args, result, part, failed, image, target, edits: ledgerEdits(name, args, result, failed) }
+	return { id: part.toolCallId, name, args, result, part, failed, unknown, skipped, image, target, edits: ledgerEdits(name, args, result, failed) }
 }
 
 // NUL cannot occur in a file path. Keep the device in selection and retry keys, never in the displayed path or raw receipt.
@@ -1209,6 +1224,7 @@ export function ledgerSummary(calls) {
 			const count = group.counts.get(call.name)
 			count.total++
 			if (call.failed) count.failed++
+			if (call.unknown) count.unknown = true
 		}
 		for (const edit of call.edits) {
 			const file = fileFor(fileKey(call, edit.path))
@@ -1438,8 +1454,13 @@ function failureCount(failed, title) {
 	return failed > 0 && jsxs('span', { className: 'hl-times hl-failed', title, children: ['!', number(failed)] })
 }
 
-function countLabel({ total, failed }) {
-	return failed ? `${total}, ${failed} failed attempt${failed === 1 ? '' : 's'}` : String(total)
+function countLabel({ total, failed, unknown }) {
+	const label = failed ? `${total}, ${failed} failed attempt${failed === 1 ? '' : 's'}` : String(total)
+	return unknown ? `${label} · Outcome unknown` : label
+}
+
+function actionCount(name, count) {
+	return [ledgerIcon(name), number(count.total), failureCount(count.failed), count.unknown && jsx('span', { children: 'Outcome unknown' })]
 }
 
 function familyMark(family) {
@@ -1456,16 +1477,14 @@ function ledgerCounters(groups, selected, toggle) {
 		if (!family) {
 			const count = counts.get(key)
 			const label = `${key} · ${countLabel(count)}`
-			return jsxs('button', { type: 'button', 'data-hl-tool': key, title: label, 'aria-label': label, 'aria-expanded': expanded, onClick: event => toggle(key, event.currentTarget), children: [
-				ledgerIcon(key), number(count.total), failureCount(count.failed)
-			] }, key)
+			return jsxs('button', { type: 'button', 'data-hl-tool': key, title: label, 'aria-label': label, 'aria-expanded': expanded, onClick: event => toggle(key, event.currentTarget), children: actionCount(key, count) }, key)
 		}
 		const label = `${familyNames[family]} · ${calls.length}`
 		const actions = Array.from(counts, ([name, count]) => `${actionName(name)} ${countLabel(count)}`).join(', ')
 		return jsxs('button', { type: 'button', className: 'hl-family', 'data-hl-family': family, title: `${label} — ${actions}`, 'aria-label': `${label} — ${actions}`, 'aria-expanded': expanded, onClick: event => toggle(key, event.currentTarget), children: [
 			familyMark(family),
 			jsx('span', { className: 'hl-operations', children: Array.from(counts, ([name, count]) => jsxs('span', {
-				'data-hl-tool': name, title: `${name} · ${countLabel(count)}`, children: [ledgerIcon(name), number(count.total), failureCount(count.failed)]
+				'data-hl-tool': name, title: `${name} · ${countLabel(count)}`, children: actionCount(name, count)
 			}, name)) })
 		] }, key)
 	})
@@ -1533,7 +1552,8 @@ function sessionPreview(args) {
 const deviceTools = new Set(['terminal', 'read_file', 'write_file', 'patch', 'search_files', 'computer_use'])
 function callPreview(call) {
 	const label = requestLabel(call)
-	return call.args.device === 'user' && (deviceTools.has(call.name) || call.name.startsWith('connectors__')) ? summary('Your computer', label) : label
+	const local = call.args.device === 'user' && (deviceTools.has(call.name) || call.name.startsWith('connectors__'))
+	return call.unknown || call.skipped || local ? summary(call.unknown && 'Outcome unknown', call.skipped && 'Left out', local && 'Your computer', label) : label
 }
 
 function requestLabel({ name, args, edits, failed }) {
@@ -1954,7 +1974,7 @@ function SavedCallDetails({ item, ...props }) {
 	useLayoutEffect(() => {
 		function loaded(fullPart) {
 			const call = ledgerCall(fullPart)
-			item.recordOutcome(props.call, call.failed)
+			item.recordOutcome(props.call, call)
 			// A screenshot path may appear only after the preview cutoff. Keep the text and Raw, but don't resolve it in another session.
 			if (needsNativeImage(row, call.image)) call.image = null
 			setOutput({ call })
@@ -2096,6 +2116,7 @@ const CallDetails = memo(function CallDetails({ call, edit, showOriginal }) {
 		jsx('div', { className: 'hl-body', children: raw
 			? jsx('pre', { children: ledgerText({ args: part.args, result: part.result, metadata: part.toolResultMetadata }) })
 			: jsxs('div', { children: [
+				call.unknown && jsx('div', { children: 'The app may have acted without replying. Check before trying again.' }),
 				jsx(LedgerInput, { call }),
 				jsx('div', { className: 'hl-output', children: ledgerResult(call, edit) }),
 				(call.result.truncated || call.result.stdout_truncated) && jsx('div', { children: 'Truncated by the tool' })
@@ -2424,15 +2445,26 @@ function ActivityLedger({ item }) {
 	] })
 }
 
-// Desktop's plugin SDK exposes the renderer but not transcript parts. Read only the ToolEntry immediately owning this native row, never a global "active session" (tiles have independent owners). React alternates the committed branch. If the DOM props cannot identify it, leave the original rows alone.
-function mountedCall(row) {
+// Desktop's plugin SDK exposes the renderer but not transcript parts. Find the ToolEntry immediately owning this native row, never a global "active session" (tiles have independent owners). React alternates the committed branch. If the DOM props cannot identify it, leave the original rows alone.
+function mountedEntry(row) {
 	const key = Object.keys(row).find(key => key.startsWith('__reactFiber$'))
 	if (!key) return null
 	const props = row[key.replace('__reactFiber$', '__reactProps$')]
 	const node = row[key]
 	const current = props && (node?.memoizedProps === props ? node : node?.alternate?.memoizedProps === props ? node.alternate : null)
 	const part = current?.return?.memoizedProps?.part
-	return part?.type === 'tool-call' && part.toolCallId && typeof part.toolName === 'string' ? part : null
+	return part?.type === 'tool-call' && part.toolCallId && typeof part.toolName === 'string' ? current.return : null
+}
+
+const mountedCall = row => mountedEntry(row)?.memoizedProps.part
+
+// A deferred local tool streams as p but ConnectorExecution → ToolFallback → ToolEntry draws its saved call as p:0. Only use p for Ledger identity when the owner confirms the singleton. Native output reads still use the row's exact ID.
+function ledgerId(entry, call) {
+	if (call.part.innerToolName == null || !call.id.endsWith(':0')) return call.id
+	const bridge = entry.return?.return?.memoizedProps
+	const labels = bridge?.args?.hermes_tool_labels
+	if (bridge?.toolName !== 'tool_call' || !bridge.toolCallId || call.id !== `${bridge.toolCallId}:0` || labels?.length !== 1 || labels[0]?.kind !== 'tool') return call.id
+	return innerCall(bridge)?.name === call.name && !call.name.startsWith('connectors__') ? bridge.toolCallId : call.id
 }
 
 class LedgerBoundary extends Component {
@@ -2511,9 +2543,9 @@ function installLedgers(ctx, doc, getPreferences) {
 		const calls = [], blocks = new Set(), ids = new Set()
 		let last
 		for (const row of rows) {
-			const part = mountedCall(row)
-			if (!part || ids.has(part.toolCallId)) return null
-			ids.add(part.toolCallId)
+			const entry = mountedEntry(row)
+			if (!entry) return null
+			const part = entry.memoizedProps.part
 			const block = row.closest('[data-tool-group]') || row
 			if (block.parentElement !== content) return null
 			// These notices are siblings of native rows, not calls we can reproduce in the ledger.
@@ -2523,10 +2555,12 @@ function installLedgers(ctx, doc, getPreferences) {
 			let call = cache.get(row)
 			if (!sameLedgerPart(call?.part, part)) {
 				call = ledgerCall(part)
+				call.id = ledgerId(entry, call)
 				if (part.resultTruncated) call.row = row
 				cache.set(row, call)
 			}
-			if (needsNativeImage(row, call.image)) return null
+			if (ids.has(call.id) || needsNativeImage(row, call.image)) return null
+			ids.add(call.id)
 			calls.push(call)
 		}
 		const start = blocks.values().next().value
@@ -2553,16 +2587,16 @@ function installLedgers(ctx, doc, getPreferences) {
 	}
 
 	// A saved excerpt can end before the error. Remember only the outcome on its native row, never the full payload or a session-global call ID.
-	function recordOutcome(preview, failed) {
+	function recordOutcome(preview, { failed, unknown, skipped }) {
 		const cached = cache.get(preview.row)
-		if (cached?.part !== preview.part || cached.failed === failed) return
+		if (cached?.part !== preview.part || (cached.failed === failed && cached.unknown === unknown && cached.skipped === skipped)) return
 		// A file's disclosure is keyed by its edit status/path. Reclassifying it here would unmount the very result being read.
 		if (cached.edits.length || cached.name === 'patch' || cached.name === 'write_file') return
 		const index = this.entry.calls.findIndex(call => call.row === preview.row && call.part === preview.part)
 		if (index < 0) return
-		cached.failed = failed
+		Object.assign(cached, { failed, unknown, skipped })
 		const calls = this.entry.calls.slice()
-		calls[index] = { ...calls[index], failed }
+		calls[index] = { ...calls[index], failed, unknown, skipped }
 		const completed = this.entry.completed === this.entry.calls ? calls : this.entry.completed.map(c => c === this.entry.calls[index] ? calls[index] : c)
 		this.entry = { ...this.entry, calls, completed }
 		this.update?.(this.entry)
@@ -3178,7 +3212,7 @@ export function installWidePreviews(doc = document, getPreferences = () => defau
 // Reading before/after lets a remounted row keep an explicit choice instead of mistaking it for a default.
 const disclosureStorageKey = 'hermes.desktop.toolDisclosure.v1'
 const ownerSelector = '[data-tool-group], [data-tool-row]'
-// Hermes 1.0 folds a finished turn's thoughts, narration and calls under one "Worked for" line above its answer. The line sits in the turn's response group, outside any message content, and its open state is a persisted `turn-work:` disclosure in the same store, so the same before/after reads tell a choice from a default.
+// The finished turn's work summary sits outside message content. Its persisted `turn-work:` disclosure uses the same store, so the same before/after reads tell a choice from a default.
 const workSummary = '[data-slot="aui_turn-work-summary"]'
 const defaultOwner = `${ownerSelector}, ${workSummary}`
 
@@ -3981,11 +4015,15 @@ export function installStatusDefaults(doc = document, getPreferences = () => def
 		return null
 	}
 
-	// Desktop drops the admission's automation flag when projecting the queue. Match the gateway's process and delegation notices only on server rows without actions: an attachment can also suppress the controls, so a leading bracket alone is not a notice.
+	// Desktop 1.1 preserves the owner's flag even on a cold mount. Older clients need the admission event or, if missed, a known notice on a server row without controls.
 	const notice = /^\s*\[(?:ASYNC DELEGATION\b|Background process\b|IMPORTANT: (?:Watch patterns disabled for process\b|Background process\b|\d+ background (?:process(?:es)?|subagent delegations)\b))/
 	// Admission IDs are unique (the authority generates UUIDs). Keep just the flag, never a copy of the pending payload.
 	const automation = new Map()
-	const isPrompt = entry => !entry?.serverStatus || entry.serverControls?.length > 0 || !(automation.get(entry.id) ?? notice.test(entry.text))
+	function isPrompt(entry) {
+		if (!entry?.serverStatus) return true
+		if (typeof entry.automatic === 'boolean') return !entry.automatic
+		return entry.serverControls?.length > 0 || !(automation.get(entry.id) ?? notice.test(entry.text))
+	}
 	// Retain comparison text only for queues still in Desktop's store, not every session ever opened in this window.
 	const examinedQueues = new Map()
 	let queueRevision = 0

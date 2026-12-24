@@ -81,7 +81,7 @@ function nativeFixture({ scope = ['local', 'default', 'default', 'chat-a'], coll
 			const queueKey = 'hermes.desktop.composerQueue.v1'
 			const store = JSON.parse(localStorage.getItem(queueKey) || '{}')
 			const id = currentScope?.[3] ?? 'draft'
-			if (rows.length) store[id] = rows.map(({ text, actions, server }, index) => ({ id: `${id}-${index}`, text, attachments: [], queuedAt: index, ...(actions && !server ? {} : { serverStatus: 'queued', serverControls: actions ? ['steer', 'replace'] : [] }) }))
+			if (rows.length) store[id] = rows.map(({ text, actions, server, automatic }, index) => ({ id: `${id}-${index}`, text, attachments: [], queuedAt: index, ...(actions && !server ? {} : { serverStatus: 'queued', serverControls: actions ? ['steer', 'replace'] : [], automatic }) }))
 			else delete store[id]
 			localStorage.setItem(queueKey, JSON.stringify(store))
 		} catch {}
@@ -368,6 +368,20 @@ test('background and subagent notices alone neither reveal the drawer nor leave 
 		await toggle(page).click()
 		await expanded(page, false)
 		await page.evaluate(rows => window.setFixtureQueue(rows), [backgroundNotice, subagentNotice, { text: 'Invented queued prompt', actions: true }])
+		await expanded(page, true)
+		await queueExpanded(page, true)
+	} finally { await page.close() }
+})
+
+test('a restored queue trusts the native automatic flag over notice wording in either direction', async () => {
+	const wake = { text: 'Invented plugin wake', automatic: true }
+	const page = await fixture({ queued: [wake] })
+	try {
+		await activatePlugin(page, source)
+		await settle(page)
+		assert.equal(await toggle(page).getAttribute('aria-expanded'), 'false')
+		assert.equal(await queueOpen(page), 'false')
+		await page.evaluate(rows => window.setFixtureQueue(rows), [wake, { ...backgroundNotice, automatic: false }])
 		await expanded(page, true)
 		await queueExpanded(page, true)
 	} finally { await page.close() }
